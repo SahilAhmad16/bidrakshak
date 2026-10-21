@@ -1,4 +1,35 @@
-export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH' | 'Low Risk' | 'Medium Risk' | 'High Risk';
+export type RiskLevel =
+  | 'LOW'
+  | 'MEDIUM'
+  | 'HIGH'
+  | 'CRITICAL'
+  | 'Low Risk'
+  | 'Medium Risk'
+  | 'High Risk'
+  | 'Critical Risk'
+  | 'Non-Compliant'
+  | 'Unverified';
+
+export type CriterionRiskLevel =
+  | 'Low Risk'
+  | 'Medium Risk'
+  | 'High Risk'
+  | 'Critical Risk'
+  | 'Non-Compliant'
+  | 'Unverified';
+
+export type CriterionVerificationStatus =
+  | 'Verified'
+  | 'Partially Matched'
+  | 'Non-Compliant'
+  | 'Unverified';
+
+export interface RiskThresholdConfig {
+  lowRiskMin: number;      // default: 90 (90–100%: Low Risk)
+  mediumRiskMin: number;   // default: 70 (70–89%: Medium Risk)
+  highRiskMin: number;     // default: 40 (40–69%: High Risk)
+  criticalRiskMin: number; // default: 1  (1–39%: Critical Risk, 0%: Non-Compliant)
+}
 
 export type VerificationStatus =
   | 'Compliant'
@@ -11,7 +42,8 @@ export type VerificationStatus =
   | 'Verified'
   | 'Unverified'
   | 'Pending Verification'
-  | 'Failed';
+  | 'Failed'
+  | 'Partially Matched';
 
 export type TenderStatus = 'Draft' | 'Published' | 'Closed' | 'Completed' | 'Processing' | 'Failed';
 
@@ -55,6 +87,21 @@ export interface RequirementComparisonItem {
   isAuthenticityVerified?: boolean;
   officialVerificationStatus?: 'Verified' | 'Unverified' | 'Pending Verification';
   officialVerificationSource?: string;
+
+  // Evidence-Based Dynamic Risk & Compliance fields
+  requiredValue?: string;
+  verifiedValue?: string;
+  evidenceMatchPercentage?: number | null; // e.g. 50 (null if unverified)
+  criterionRiskLevel?: CriterionRiskLevel;
+  calculationFormula?: string;
+  reasoning?: string;
+  verificationStatus?: CriterionVerificationStatus;
+  isMandatoryDisqualification?: boolean;
+  eligibilityStatus?: 'Eligible' | 'Disqualified' | 'Under Review';
+  aiConfidence?: number; // e.g. 95 (percentage extraction confidence, distinct from compliance)
+  isAmbiguousOrConflicting?: boolean;
+  manualReviewFlag?: boolean;
+  clauseExcerpt?: string;
 }
 
 export interface VerificationFeedback {
@@ -96,15 +143,24 @@ export interface VerificationReport {
   submittedAt: string;
   complianceScore: number;       // 0 - 100
   compliancePercentage: number;  // e.g. 82%
+  overallCompliancePercentage?: number; // Normalized weighted average: Σ(Weight × Match%) ÷ Σ(Weights)
+  potentialCompliancePercentage?: number; // If unverified criteria are validated
   riskScore: number;             // 100 - complianceScore
-  riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+  riskLevel: RiskLevel;
   hasCriticalFailure?: boolean;
+  mandatoryPassFailStatus?: 'Passed' | 'Disqualified' | 'Review Required';
+  disqualifyingReasons?: string[];
   totalRequirements: number;
   compliantRequirements: string[];
   nonCompliantRequirements: string[];
   missingRequirements: string[];
   needsReview: string[];
   comparisonResults: RequirementComparisonItem[];
+  unverifiedCriteriaCount?: number;
+  unverifiedWeight?: number;
+  unverifiedImpactDisclosure?: string;
+  aiConfidenceScore?: number; // Extraction confidence, distinct from compliance
+  thresholds?: RiskThresholdConfig;
   keyRiskFactors: string[];
   aiSummary: string;
   authenticityStatement?: string;

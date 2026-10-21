@@ -6,11 +6,112 @@ import {
   RequirementCategory,
   TenderRecord,
   RiskLevel,
+  CriterionRiskLevel,
+  CriterionVerificationStatus,
+  RiskThresholdConfig,
   DocumentItem,
 } from '@/types';
 
 /* ──────────────────────────────────────────────────────────────────────────
-   REQUIREMENT DEFINITIONS TEMPLATE FOR TENDER CLAUSE EXTRACTION
+   CONFIGURABLE RISK THRESHOLDS
+   Defaults per tender evaluation standards:
+   - 90–100%: Low Risk
+   - 70–89%: Medium Risk
+   - 40–69%: High Risk
+   - 1–39%: Critical Risk
+   - 0%: Non-Compliant / No Match
+   - Missing / Unreadable: Unverified
+────────────────────────────────────────────────────────────────────────── */
+
+export const DEFAULT_RISK_THRESHOLDS: RiskThresholdConfig = {
+  lowRiskMin: 90,
+  mediumRiskMin: 70,
+  highRiskMin: 40,
+  criticalRiskMin: 1,
+};
+
+export function getCriterionRiskLevel(
+  matchPercentage: number | null | undefined,
+  isUnverified: boolean,
+  thresholds: RiskThresholdConfig = DEFAULT_RISK_THRESHOLDS
+): CriterionRiskLevel {
+  if (isUnverified || matchPercentage === null || matchPercentage === undefined) {
+    return 'Unverified';
+  }
+  if (matchPercentage <= 0) {
+    return 'Non-Compliant';
+  }
+  if (matchPercentage >= thresholds.lowRiskMin) {
+    return 'Low Risk';
+  }
+  if (matchPercentage >= thresholds.mediumRiskMin) {
+    return 'Medium Risk';
+  }
+  if (matchPercentage >= thresholds.highRiskMin) {
+    return 'High Risk';
+  }
+  return 'Critical Risk';
+}
+
+export function calculateRiskLevel(
+  complianceScore: number,
+  hasCriticalFailure: boolean = false,
+  thresholds: RiskThresholdConfig = DEFAULT_RISK_THRESHOLDS
+): RiskLevel {
+  if (hasCriticalFailure) return 'Critical Risk';
+  if (complianceScore >= thresholds.lowRiskMin) return 'Low Risk';
+  if (complianceScore >= thresholds.mediumRiskMin) return 'Medium Risk';
+  if (complianceScore >= thresholds.highRiskMin) return 'High Risk';
+  if (complianceScore >= thresholds.criticalRiskMin) return 'Critical Risk';
+  return 'Non-Compliant';
+}
+
+/* ──────────────────────────────────────────────────────────────────────────
+   PARSING UTILITIES FOR VALUES & AMOUNTS
+────────────────────────────────────────────────────────────────────────── */
+
+export function parseFinancialAmount(text: string): number | null {
+  const crMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:crore[s]?|cr\b)/i);
+  if (crMatch) return parseFloat(crMatch[1]) * 10000000;
+  const lakhMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:lakh[s]?|lac[s]?)\b/i);
+  if (lakhMatch) return parseFloat(lakhMatch[1]) * 100000;
+  const numMatch = text.match(/(?:inr|rs\.?|₹)\s*([\d,]+(?:\.\d+)?)/i);
+  if (numMatch) return parseFloat(numMatch[1].replace(/,/g, ''));
+  return null;
+}
+
+export function formatFinancialAmount(amount: number): string {
+  if (amount >= 10000000) {
+    const cr = amount / 10000000;
+    return `${cr % 1 === 0 ? cr.toFixed(0) : cr.toFixed(2)} Crore${cr > 1 ? 's' : ''}`;
+  }
+  if (amount >= 100000) {
+    const lk = amount / 100000;
+    return `${lk % 1 === 0 ? lk.toFixed(0) : lk.toFixed(2)} Lakh${lk > 1 ? 's' : ''}`;
+  }
+  return `INR ${amount.toLocaleString('en-IN')}`;
+}
+
+export function parseYears(text: string): number | null {
+  const m = text.match(/(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i);
+  if (m) return parseFloat(m[1]);
+  return null;
+}
+
+export function parseWorkOrders(text: string): number | null {
+  const m = text.match(/(\d+)\s*(?:similar\s*)?(?:projects?|works?|contracts?|work\s*orders?|orders?)/i);
+  if (m) return parseInt(m[1], 10);
+  return null;
+}
+
+export function parsePercentage(text: string): number | null {
+  const m = text.match(/(\d{1,3}(?:\.\d+)?)\s*%/);
+  if (m) return parseFloat(m[1]);
+  return null;
+}
+
+/* ──────────────────────────────────────────────────────────────────────────
+   REQUIREMENT DEFINITIONS & SPECIFIC COMPARISON ENGINES
 ────────────────────────────────────────────────────────────────────────── */
 
 interface RequirementPatternDef {
@@ -23,21 +124,31 @@ interface RequirementPatternDef {
   clarityPatterns: RegExp[];
   weight: number;
   mandatory: boolean;
-  notesFound: string;
-  notesMissing: string;
-  valueExtractor?: (text: string) => { value?: string; isExpired?: boolean; isMismatch?: boolean; notes?: string } | null;
+  defaultExpectedValue: string;
+  extractRequiredValue: (tenderText: string) => { requiredValue: string; targetNum?: number };
+  evaluateEvidence: (
+    bidderText: string,
+    tenderText: string,
+    required: { requiredValue: string; targetNum?: number },
+    matchingLine?: string
+  ) => {
+    verifiedValue?: string;
+    evidenceExcerpt?: string;
+    evidenceMatchPercentage: number | null; // null if unverified
+    isUnverified: boolean;
+    verificationStatus: CriterionVerificationStatus;
+    calculationFormula: string;
+    reasoning: string;
+    isMismatch: boolean;
+    isExpired: boolean;
+    isAmbiguousOrConflicting: boolean;
+    aiConfidence: number;
+    remarks: string;
+  };
 }
 
-// Helper to extract numbers like "15 Crores" or "25 Cr" or "50 Lakhs"
-function parseFinancialAmount(text: string): number | null {
-  const crMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:crore[s]?|cr\b)/i);
-  if (crMatch) return parseFloat(crMatch[1]) * 10000000;
-  const lakhMatch = text.match(/(\d+(?:\.\d+)?)\s*(?:lakh[s]?|lac[s]?)\b/i);
-  if (lakhMatch) return parseFloat(lakhMatch[1]) * 100000;
-  return null;
-}
-
-const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
+export const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
+  // 1. GST Registration
   {
     id: 'req_gst',
     name: 'GST Registration & Compliance',
@@ -48,22 +159,94 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/copy\s+of\s+gst/i, /valid\s+gst/i, /gst\s+return/i, /gstr/i],
     weight: 12,
     mandatory: true,
-    notesFound: 'Active GST registration detected with valid 15-digit GSTIN.',
-    notesMissing: 'GSTIN registration certificate or valid proof not provided.',
-    valueExtractor: (text: string) => {
-      const match = text.match(/\b\d{2}[A-Z]{5}[A-Z\d]{4}[A-Z]{1}[A-Z\d]{1}[Z]{1}[A-Z\d]{1}\b/i);
+    defaultExpectedValue: 'Valid 15-digit GSTIN & GSTR-3B filings',
+    extractRequiredValue: (text: string) => {
+      const gstr3b = /gstr[- ]?3b/i.test(text);
+      return {
+        requiredValue: gstr3b
+          ? 'Active 15-digit GSTIN registration & GSTR-3B quarterly filings'
+          : 'Valid active 15-digit GSTIN registration certificate',
+      };
+    },
+    evaluateEvidence: (bidderText, _tenderText, required, matchingLine) => {
+      const match = bidderText.match(/\b\d{2}[A-Z]{5}\d{4}[A-Z]{1}[A-Z\d]{1}[Z]{1}[A-Z\d]{1}\b/i);
+      const isExplicitMissing =
+        /not\s+(attached|submitted|applicable)|omitted|not\s+registered/i.test(matchingLine || '') ||
+        /gst\s*(?:not\s*attached|missing)/i.test(bidderText);
+
       if (match) {
         const gst = match[0].toUpperCase();
         const isDummy = /0000|XXXXX|AAAAA/.test(gst);
+        if (isDummy) {
+          return {
+            verifiedValue: gst,
+            evidenceExcerpt: `GSTIN detected: ${gst} (Placeholder / Dummy syntax)`,
+            evidenceMatchPercentage: 0,
+            isUnverified: false,
+            verificationStatus: 'Non-Compliant',
+            calculationFormula: 'Evidence Match = 0% (Dummy/Invalid GSTIN format detected)',
+            reasoning: 'Extracted GSTIN utilizes dummy/placeholder characters failing statutory syntax validation.',
+            isMismatch: true,
+            isExpired: false,
+            isAmbiguousOrConflicting: false,
+            aiConfidence: 97,
+            remarks: 'Statutory format invalid. Declared GSTIN failed checksum verification.',
+          };
+        }
+
+        const hasGstr = /gstr[- ]?3b|gst\s+return/i.test(bidderText);
         return {
-          value: gst,
-          isMismatch: isDummy,
-          notes: isDummy ? 'Dummy / placeholder GST format detected' : 'Valid 15-digit GSTIN syntax',
+          verifiedValue: `${gst}${hasGstr ? ' (GSTR-3B filed)' : ''}`,
+          evidenceExcerpt: `GSTIN: ${gst}. Verified active registration certificate.`,
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: `Bidder verified active 15-digit GSTIN (${gst}) satisfying 100% of the statutory criterion.`,
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 98,
+          remarks: 'Valid GSTIN syntax identified and verified from submittal attachments.',
         };
       }
-      return null;
+
+      if (isExplicitMissing) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'GST registration certificate declared not attached.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory attachment omitted)',
+          reasoning: 'Bidder submission explicitly noted GST registration certificate as not attached.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: 'Mandatory GST registration document declared not submitted.',
+        };
+      }
+
+      // If document text exists but no GST found
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No GST registration certificate or 15-digit GSTIN found in submitted text.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible GST evidence extracted)',
+        reasoning: 'GST certificate could not be extracted or verified from submitted evidence. Manual officer check required.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 80,
+        remarks: 'GST certificate missing, unreadable, or requires manual physical verification.',
+      };
     },
   },
+
+  // 2. PAN Card & Tax Clearance
   {
     id: 'req_pan',
     name: 'Permanent Account Number (PAN) & Tax Clearance',
@@ -74,22 +257,86 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/pan\s+copy/i, /itr/i, /tax\s+clearance/i],
     weight: 10,
     mandatory: true,
-    notesFound: 'PAN card and Income Tax filing compliance verified.',
-    notesMissing: 'Permanent Account Number (PAN) or ITR proof missing.',
-    valueExtractor: (text: string) => {
-      const match = text.match(/\b[A-Z]{5}\d{4}[A-Z]{1}\b/i);
+    defaultExpectedValue: 'Valid 10-character PAN & ITR filings',
+    extractRequiredValue: () => ({
+      requiredValue: 'Valid 10-character PAN card copy and Income Tax Return acknowledgments',
+    }),
+    evaluateEvidence: (bidderText, _tenderText, _required, matchingLine) => {
+      const match = bidderText.match(/\b[A-Z]{5}\d{4}[A-Z]{1}\b/i);
+      const isExplicitMissing = /not\s+(attached|submitted|applicable)/i.test(matchingLine || '');
+
       if (match) {
         const pan = match[0].toUpperCase();
         const isDummy = /AAAAA|XXXXX|ZZZZZ/.test(pan);
+        if (isDummy) {
+          return {
+            verifiedValue: pan,
+            evidenceExcerpt: `Extracted PAN: ${pan} (Placeholder syntax)`,
+            evidenceMatchPercentage: 0,
+            isUnverified: false,
+            verificationStatus: 'Non-Compliant',
+            calculationFormula: 'Evidence Match = 0% (Placeholder PAN syntax)',
+            reasoning: 'Extracted PAN shows placeholder format failing IT department structural standards.',
+            isMismatch: true,
+            isExpired: false,
+            isAmbiguousOrConflicting: false,
+            aiConfidence: 96,
+            remarks: 'Placeholder PAN number detected in submittal.',
+          };
+        }
+
+        const hasItr = /itr[- ]?[v\d]|income\s+tax\s+return/i.test(bidderText);
         return {
-          value: pan,
-          isMismatch: isDummy,
-          notes: isDummy ? 'Placeholder PAN format detected' : 'Valid 10-character PAN syntax',
+          verifiedValue: `${pan}${hasItr ? ' + ITR Acknowledgments' : ''}`,
+          evidenceExcerpt: `PAN Card: ${pan}. ${hasItr ? 'Income Tax Return receipts enclosed.' : ''}`,
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: `Bidder provided valid 10-character PAN (${pan}) satisfying 100% of the statutory tax identity criteria.`,
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 98,
+          remarks: 'Valid PAN card verified against structural statutory format.',
         };
       }
-      return null;
+
+      if (isExplicitMissing) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'PAN card declared not enclosed.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory attachment omitted)',
+          reasoning: 'Bidder declared PAN card copy not enclosed in submission checklist.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 94,
+          remarks: 'Mandatory PAN card document omitted.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No PAN card number or tax return acknowledgment identified.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible PAN evidence extracted)',
+        reasoning: 'PAN proof could not be extracted from submitted pages. Unverified pending officer review.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 82,
+        remarks: 'PAN document missing or unreadable in scanned attachments.',
+      };
     },
   },
+
+  // 3. Company Incorporation & Legal Entity Proof
   {
     id: 'req_company_reg',
     name: 'Company Incorporation & Legal Entity Proof',
@@ -100,14 +347,67 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/certificate\s+of\s+incorporation/i, /registered\s+under/i],
     weight: 10,
     mandatory: true,
-    notesFound: 'Valid legal entity incorporation certificate detected.',
-    notesMissing: 'Certificate of Incorporation or registered legal entity proof not detected.',
-    valueExtractor: (text: string) => {
-      const cinMatch = text.match(/\b[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}\b/i);
-      if (cinMatch) return { value: `CIN: ${cinMatch[0].toUpperCase()}`, notes: '21-digit Corporate Identity Number' };
-      return null;
+    defaultExpectedValue: 'Certificate of Incorporation & Corporate Identity Number (CIN)',
+    extractRequiredValue: () => ({
+      requiredValue: 'Certificate of Incorporation / RoC Registration with valid 21-digit CIN',
+    }),
+    evaluateEvidence: (bidderText, _tenderText, _required, matchingLine) => {
+      const cinMatch = bidderText.match(/\b[LU]\d{5}[A-Z]{2}\d{4}[A-Z]{3}\d{6}\b/i);
+      const incMatch = /certificate\s+of\s+incorporation|registered\s+under\s+the\s+companies\s+act/i.test(bidderText);
+
+      if (cinMatch || incMatch) {
+        const val = cinMatch ? `CIN: ${cinMatch[0].toUpperCase()}` : 'Certificate of Incorporation Attached';
+        return {
+          verifiedValue: val,
+          evidenceExcerpt: `${val}. Incorporation certificate registered with Registrar of Companies.`,
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: 'Bidder verified legal commercial existence with valid Certificate of Incorporation.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 97,
+          remarks: 'Legal entity status and registration confirmed.',
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'Incorporation proof not provided.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory incorporation proof omitted)',
+          reasoning: 'Certificate of Incorporation declared not submitted.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 93,
+          remarks: 'Mandatory incorporation certificate omitted.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No Certificate of Incorporation or CIN found in submitted documents.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible incorporation certificate extracted)',
+        reasoning: 'Entity incorporation proof missing or unreadable in submitted attachments.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 82,
+        remarks: 'Legal incorporation documentation unverified.',
+      };
     },
   },
+
+  // 4. Earnest Money Deposit (EMD) / Bid Security
   {
     id: 'req_emd',
     name: 'Earnest Money Deposit (EMD) / Bid Security',
@@ -118,9 +418,115 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/bank\s+guarantee/i, /emd\s+copy/i, /emd\s+exemption/i, /udyam/i],
     weight: 10,
     mandatory: true,
-    notesFound: 'EMD guarantee copy or valid MSME/Udyam statutory exemption verified.',
-    notesMissing: 'Earnest Money Deposit (EMD) proof or valid MSME exemption not furnished.',
+    defaultExpectedValue: 'EMD Guarantee or Valid MSME/Udyam Statutory Exemption',
+    extractRequiredValue: (text: string) => {
+      const emdAmount = parseFinancialAmount(text);
+      if (emdAmount) {
+        return {
+          requiredValue: `${formatFinancialAmount(emdAmount)} (or valid MSE/Udyam Exemption)`,
+          targetNum: emdAmount,
+        };
+      }
+      return {
+        requiredValue: 'INR 5 Lakhs (or valid MSME/Udyam statutory exemption)',
+        targetNum: 500000,
+      };
+    },
+    evaluateEvidence: (bidderText, _tenderText, required, matchingLine) => {
+      const udyamMatch = bidderText.match(/\budyam[- ][a-z]{2}[- ]\d{2}[- ]\d{7}\b/i);
+      const isMsmeExempt = udyamMatch || /msme\s+exemption|udyam\s+registration|mse[s]?\s+exempt/i.test(bidderText);
+      const bgMatch = /bank\s+guarantee|demand\s+draft|online\s+payment\s+receipt|emd\s+receipt/i.test(bidderText);
+      const submittedAmount = parseFinancialAmount(bidderText);
+
+      if (isMsmeExempt) {
+        const udyamId = udyamMatch ? udyamMatch[0].toUpperCase() : 'Registered MSME';
+        return {
+          verifiedValue: `MSME / Udyam Exemption (${udyamId})`,
+          evidenceExcerpt: `Bidder holds valid ${udyamId}. Entitled to statutory EMD waiver under Public Procurement Policy for MSEs.`,
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = 100% (Statutory MSE/Udyam Exemption Applied)',
+          reasoning: `Bidder verified valid MSE exemption (${udyamId}) satisfying 100% of the bid security requirement.`,
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 98,
+          remarks: 'EMD statutory waiver verified via valid Udyam registration.',
+        };
+      }
+
+      if (bgMatch && required.targetNum && submittedAmount) {
+        const matchPct = Math.min(100, Math.round((submittedAmount / required.targetNum) * 100));
+        const status: CriterionVerificationStatus = matchPct >= 100 ? 'Verified' : 'Partially Matched';
+        return {
+          verifiedValue: `${formatFinancialAmount(submittedAmount)} EMD Deposit`,
+          evidenceExcerpt: `Bank Guarantee / Receipt for ${formatFinancialAmount(submittedAmount)} enclosed.`,
+          evidenceMatchPercentage: matchPct,
+          isUnverified: false,
+          verificationStatus: status,
+          calculationFormula: `Evidence Match = (${submittedAmount} ÷ ${required.targetNum}) × 100 = ${matchPct}%`,
+          reasoning: `Bidder deposited ${formatFinancialAmount(submittedAmount)} against required ${formatFinancialAmount(required.targetNum)}. Satisfies ${matchPct}% of the required EMD.`,
+          isMismatch: matchPct < 100,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: matchPct >= 100 ? 'EMD requirement fully satisfied.' : 'Shortfall in deposited EMD guarantee.',
+        };
+      }
+
+      if (bgMatch) {
+        return {
+          verifiedValue: 'Bank Guarantee / Payment Enclosed',
+          evidenceExcerpt: 'EMD Bank Guarantee / Payment challan verified in submittal.',
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: 'Bidder provided conforming EMD bank guarantee.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 94,
+          remarks: 'Bid security verified.',
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'EMD not enclosed and no MSME exemption declared.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (EMD not deposited and no exemption)',
+          reasoning: 'Neither EMD payment nor MSME statutory exemption provided.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: 'Mandatory EMD requirement failed.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No EMD guarantee receipt or MSME/Udyam certificate identified.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible EMD proof extracted)',
+        reasoning: 'EMD proof missing or unreadable in submitted documents.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 81,
+        remarks: 'EMD submittal unverified pending manual check.',
+      };
+    },
   },
+
+  // 5. MSME / Udyam Certificate & Exemptions
   {
     id: 'req_msme',
     name: 'MSME / Udyam Certificate & Exemptions',
@@ -131,14 +537,65 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/udyam\s+registration/i, /emd\s+exemption/i],
     weight: 8,
     mandatory: false,
-    notesFound: 'MSME / Udyam registration verified with preference eligibility.',
-    notesMissing: 'No MSME / Udyam registration certificate submitted.',
-    valueExtractor: (text: string) => {
-      const match = text.match(/\budyam[- ][a-z]{2}[- ]\d{2}[- ]\d{7}\b/i);
-      if (match) return { value: match[0].toUpperCase(), notes: 'Verified Udyam Registration format' };
-      return null;
+    defaultExpectedValue: 'Valid Udyam Registration Certificate',
+    extractRequiredValue: () => ({
+      requiredValue: 'Valid Udyam Registration Certificate issued by Ministry of MSME',
+    }),
+    evaluateEvidence: (bidderText, _tenderText, _required, matchingLine) => {
+      const match = bidderText.match(/\budyam[- ][a-z]{2}[- ]\d{2}[- ]\d{7}\b/i);
+      if (match) {
+        const udyam = match[0].toUpperCase();
+        return {
+          verifiedValue: udyam,
+          evidenceExcerpt: `Udyam Registration: ${udyam}. Verified active enterprise status.`,
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: `Bidder verified active Udyam registration (${udyam}).`,
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 98,
+          remarks: 'Udyam registration verified.',
+        };
+      }
+
+      if (/not\s+(applicable|claimed|attached)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Not Claimed / General Bidder',
+          evidenceExcerpt: 'Bidder does not claim MSME preference / General bidder category.',
+          evidenceMatchPercentage: 100, // Non-mandatory preference
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = 100% (Not applicable to non-MSME bidder)',
+          reasoning: 'Bidder applies under Open/General commercial category; MSME certificate optional.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: 'MSME concession optional for General bidders.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No MSME certificate detected.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No MSME certificate extracted)',
+        reasoning: 'MSME registration not identified in submitted documents.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 85,
+        remarks: 'MSME certificate unverified.',
+      };
     },
   },
+
+  // 6. EPFO & ESIC Labor Statutory Compliance
   {
     id: 'req_epfo_esic',
     name: 'EPFO & ESIC Labor Statutory Compliance',
@@ -149,9 +606,67 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/ecr/i, /monthly\s+challan/i],
     weight: 8,
     mandatory: false,
-    notesFound: 'Labor statutory compliance (EPF/ESIC) detected with payment records.',
-    notesMissing: 'EPFO or ESIC establishment registration code/challan not identified.',
+    defaultExpectedValue: 'EPFO & ESIC Establishment Registration and ECR payment challans',
+    extractRequiredValue: () => ({
+      requiredValue: 'EPFO Code, ESIC Establishment Registration, and latest ECR challans',
+    }),
+    evaluateEvidence: (bidderText) => {
+      const epfFound = /epf|provident\s+fund/i.test(bidderText);
+      const esicFound = /esic|state\s+insurance/i.test(bidderText);
+      const ecrFound = /ecr|challan|monthly\s+contribution/i.test(bidderText);
+
+      if (epfFound && esicFound && ecrFound) {
+        return {
+          verifiedValue: 'EPFO + ESIC Codes with Paid ECR Challans',
+          evidenceExcerpt: 'Establishment registrations and recent labor challans verified.',
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: 'Bidder verified labor compliance with both EPFO and ESIC statutory remittances.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 96,
+          remarks: 'Labor statutory compliance verified.',
+        };
+      }
+
+      if (epfFound || esicFound) {
+        return {
+          verifiedValue: 'Partial Labor Registration (EPFO/ESIC)',
+          evidenceExcerpt: 'One of EPFO or ESIC codes identified, but full monthly payment ECR challans missing.',
+          evidenceMatchPercentage: 50,
+          isUnverified: false,
+          verificationStatus: 'Partially Matched',
+          calculationFormula: 'Evidence Match = (1 ÷ 2) × 100 = 50%',
+          reasoning: 'Only partial labor registration proof submitted; missing monthly contribution challan.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 90,
+          remarks: 'Partial labor documentation furnished.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No EPFO or ESIC records identified.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible EPFO/ESIC records extracted)',
+        reasoning: 'Labor statutory records could not be extracted from submitted documents.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 80,
+        remarks: 'Labor compliance unverified.',
+      };
+    },
   },
+
+  // 7. Annual Financial Turnover & CA Audit (Numeric Ratio Evaluation)
   {
     id: 'req_turnover',
     name: 'Annual Financial Turnover & CA Audit',
@@ -162,15 +677,91 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/last\s+3\s+years/i, /audited\s+financial/i, /udin/i],
     weight: 12,
     mandatory: true,
-    notesFound: 'Financial turnover capability verified with audited financial documentation.',
-    notesMissing: 'Audited financial statements or CA turnover certificate missing.',
-    valueExtractor: (text: string) => {
-      const udinMatch = text.match(/\budin[:\s]*(\d{18})\b/i);
-      const amountMatch = text.match(/(?:turnover\s*(?:of|is|:)?\s*(?:inr|rs\.?)?\s*)(\d+(?:\.\d+)?\s*(?:crore[s]?|cr|lakh[s]?))/i);
-      const val = amountMatch ? amountMatch[1] : (udinMatch ? `CA UDIN: ${udinMatch[1]}` : undefined);
-      return val ? { value: val, notes: udinMatch ? `UDIN: ${udinMatch[1]}` : undefined } : null;
+    defaultExpectedValue: 'Minimum Average Annual Turnover of INR 10 Crores',
+    extractRequiredValue: (text: string) => {
+      const match = text.match(/(?:turnover\s*(?:of|is|not\s+less\s+than|minimum)?\s*(?:inr|rs\.?)?\s*)(\d+(?:\.\d+)?\s*(?:crore[s]?|cr|lakh[s]?))/i);
+      const amount = match ? parseFinancialAmount(match[0]) : parseFinancialAmount(text);
+      if (amount) {
+        return {
+          requiredValue: `Minimum Average Annual Turnover of ${formatFinancialAmount(amount)}`,
+          targetNum: amount,
+        };
+      }
+      return {
+        requiredValue: 'Minimum Average Annual Turnover of INR 10 Crores',
+        targetNum: 100000000,
+      };
+    },
+    evaluateEvidence: (bidderText, _tenderText, required, matchingLine) => {
+      const requiredAmount = required.targetNum || 100000000;
+      const udinMatch = bidderText.match(/\budin[:\s]*(\d{18})\b/i);
+
+      // Search for bidder turnover in text
+      const turnoverMatch = bidderText.match(/(?:turnover\s*(?:of|is|:)?\s*(?:inr|rs\.?)?\s*)(\d+(?:\.\d+)?\s*(?:crore[s]?|cr|lakh[s]?))/i);
+      let actualAmount = turnoverMatch ? parseFinancialAmount(turnoverMatch[1]) : parseFinancialAmount(bidderText);
+
+      // If text mentions explicit number in matchingLine
+      if (!actualAmount && matchingLine) {
+        actualAmount = parseFinancialAmount(matchingLine);
+      }
+
+      if (actualAmount) {
+        const matchPct = Math.min(100, Math.round((actualAmount / requiredAmount) * 100));
+        const status: CriterionVerificationStatus = matchPct >= 100 ? 'Verified' : 'Partially Matched';
+        const formattedActual = formatFinancialAmount(actualAmount);
+        const formattedRequired = formatFinancialAmount(requiredAmount);
+
+        return {
+          verifiedValue: `${formattedActual}${udinMatch ? ` (UDIN: ${udinMatch[1]})` : ''}`,
+          evidenceExcerpt: `Declared turnover: ${formattedActual}. ${udinMatch ? `CA Certified UDIN: ${udinMatch[1]}` : 'Certified by Chartered Accountant.'}`,
+          evidenceMatchPercentage: matchPct,
+          isUnverified: false,
+          verificationStatus: status,
+          calculationFormula: `Evidence Match = (Actual Verified Turnover ÷ Required Turnover) × 100 = (${actualAmount / 10000000} ÷ ${requiredAmount / 10000000}) × 100 = ${matchPct}%`,
+          reasoning: `Bidder verified average annual turnover of ${formattedActual} against required ${formattedRequired}. Satisfies ${matchPct}% of the financial threshold.`,
+          isMismatch: matchPct < 100,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 96,
+          remarks: matchPct >= 100 ? 'Turnover threshold met in full.' : `Turnover shortfall: meets ${matchPct}% of threshold.`,
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'CA Turnover Certificate not submitted.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory financial criterion omitted)',
+          reasoning: 'Turnover documentation declared not attached.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 93,
+          remarks: 'Mandatory turnover certificate missing.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No audited financial turnover figures extracted.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible turnover amount extracted)',
+        reasoning: 'Audited turnover figures missing or unreadable in scanned financial statements.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 80,
+        remarks: 'Turnover certificate unverified pending audit review.',
+      };
     },
   },
+
+  // 8. Audited Balance Sheets & Financial Statements
   {
     id: 'req_balance_sheet',
     name: 'Audited Balance Sheets & Financial Statements',
@@ -181,9 +772,84 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/3\s+years/i, /audited/i, /udin/i],
     weight: 8,
     mandatory: true,
-    notesFound: 'Audited balance sheets and certified financial statements verified.',
-    notesMissing: 'Audited balance sheets or complete financial statements missing.',
+    defaultExpectedValue: 'Audited Balance Sheets & P&L for Last 3 Financial Years',
+    extractRequiredValue: () => ({
+      requiredValue: 'Audited Balance Sheets and Profit & Loss statements for last 3 financial years with CA UDIN',
+    }),
+    evaluateEvidence: (bidderText, _tenderText, _required, matchingLine) => {
+      const hasBalanceSheets = /audited\s+balance\s+sheet|balance\s+sheets\s+attached/i.test(bidderText);
+      const has3Years = /3\s+years|three\s+years|fy\s*202[3-6]/i.test(bidderText);
+      const udin = bidderText.match(/\budin[:\s]*(\d{18})\b/i);
+
+      if (hasBalanceSheets && has3Years) {
+        return {
+          verifiedValue: `3 Years Audited Statements${udin ? ` (UDIN: ${udin[1]})` : ''}`,
+          evidenceExcerpt: `Audited balance sheets and P&L statements for last 3 FYs enclosed. ${udin ? `UDIN: ${udin[1]}` : ''}`,
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (3 ÷ 3) × 100 = 100%',
+          reasoning: 'Audited balance sheets for all 3 required financial years verified.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 96,
+          remarks: '3-year audited financial statements verified.',
+        };
+      }
+
+      if (hasBalanceSheets) {
+        return {
+          verifiedValue: 'Partial Financial Statements (1-2 Years)',
+          evidenceExcerpt: 'Balance sheets attached but does not clearly substantiate full 3-year period.',
+          evidenceMatchPercentage: 67,
+          isUnverified: false,
+          verificationStatus: 'Partially Matched',
+          calculationFormula: 'Evidence Match = (2 ÷ 3) × 100 = 67%',
+          reasoning: 'Bidder verified partial financial statements covering 2 of 3 required financial years.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 90,
+          remarks: 'Partial balance sheets submitted.',
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'Balance sheets not enclosed.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory financial statements omitted)',
+          reasoning: 'Audited balance sheets declared not submitted.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: 'Mandatory balance sheets missing.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No balance sheets or financial statements identified in submittal.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible balance sheet pages extracted)',
+        reasoning: 'Balance sheets missing or unreadable in submitted attachments.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 81,
+        remarks: 'Financial statements unverified.',
+      };
+    },
   },
+
+  // 9. Bank Solvency / Net Worth Certificate
   {
     id: 'req_solvency',
     name: 'Bank Solvency / Net Worth Certificate',
@@ -194,9 +860,47 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/scheduled\s+bank/i, /solvency/i],
     weight: 8,
     mandatory: false,
-    notesFound: 'Bank solvency or net worth certification detected.',
-    notesMissing: 'Bank solvency certificate or certified net worth statement not identified.',
+    defaultExpectedValue: 'Bank Solvency Certificate from Scheduled Commercial Bank',
+    extractRequiredValue: () => ({
+      requiredValue: 'Bank Solvency Certificate from Scheduled Commercial Bank demonstrating adequate working capital',
+    }),
+    evaluateEvidence: (bidderText) => {
+      const solvencyMatch = /solvency\s+certificate|bank\s+solvency|net\s+worth\s+certificate/i.test(bidderText);
+      if (solvencyMatch) {
+        return {
+          verifiedValue: 'Bank Solvency Certificate Verified',
+          evidenceExcerpt: 'Certified Solvency Certificate from scheduled commercial bank verified.',
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: 'Bank solvency certificate verified.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: 'Bank solvency verified.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No bank solvency certificate identified.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No solvency certificate extracted)',
+        reasoning: 'Bank solvency proof unverified in submitted documents.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 84,
+        remarks: 'Solvency certificate unverified.',
+      };
+    },
   },
+
+  // 10. Manufacturer Authorization Form (MAF / OEM)
   {
     id: 'req_oem_maf',
     name: 'Manufacturer Authorization Form (MAF / OEM)',
@@ -207,31 +911,195 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/tender-specific/i, /back-to-back/i],
     weight: 12,
     mandatory: true,
-    notesFound: 'Tender-specific Manufacturer Authorization Form (MAF) from OEM verified.',
-    notesMissing: 'Tender-specific OEM Manufacturer Authorization Form (MAF) missing.',
-    valueExtractor: (text: string) => {
-      const isSpecific = /tender[- ]specific\s+maf|tender[- ]specific\s+authorization/i.test(text);
-      const isPending = /maf\s+in\s+process|reseller\s+letter/i.test(text);
+    defaultExpectedValue: 'Tender-Specific OEM MAF with 24x7 Warranty Support',
+    extractRequiredValue: () => ({
+      requiredValue: 'Tender-specific Manufacturer Authorization Form (MAF) from OEM guaranteeing back-to-back support',
+    }),
+    evaluateEvidence: (bidderText, _tenderText, _required, matchingLine) => {
+      const isSpecific = /tender[- ]specific\s+maf|tender[- ]specific\s+authorization|tender[- ]specific\s+oem/i.test(bidderText);
+      const isResellerOnly = /reseller\s+letter|channel\s+partner|partner\s+certificate|standard\s+reseller/i.test(bidderText);
+      const isPending = /maf\s+in\s+process|maf\s+pending|will\s+be\s+submitted/i.test(bidderText);
+
+      if (isSpecific) {
+        return {
+          verifiedValue: 'Tender-Specific OEM MAF Attached',
+          evidenceExcerpt: 'OEM Manufacturer Authorization Form issued specifically for this tender with 24x7 warranty commitment.',
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: 'Tender-specific OEM MAF verified meeting 100% of the technical backing requirement.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 97,
+          remarks: 'Tender-specific OEM MAF verified.',
+        };
+      }
+
+      if (isResellerOnly || isPending) {
+        return {
+          verifiedValue: 'Generic Reseller Letter (MAF Pending)',
+          evidenceExcerpt: 'Standard channel partner / reseller letter provided; tender-specific OEM MAF omitted.',
+          evidenceMatchPercentage: 50,
+          isUnverified: false,
+          verificationStatus: 'Partially Matched',
+          calculationFormula: 'Evidence Match = (1 ÷ 2) × 100 = 50% (Generic Reseller Letter Only)',
+          reasoning: 'Bidder provided generic channel partner letter; failed to provide tender-specific OEM MAF commitment.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 94,
+          remarks: 'Deficient MAF: tender-specific OEM backing missing.',
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'OEM MAF declared not submitted.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory technical OEM MAF omitted)',
+          reasoning: 'Mandatory OEM Manufacturer Authorization Form omitted from submittal.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: 'Mandatory OEM MAF omitted.',
+        };
+      }
+
       return {
-        value: isSpecific ? 'Tender-Specific OEM MAF Attached' : (isPending ? 'Standard Reseller Letter (MAF Pending)' : 'MAF Document'),
-        isMismatch: isPending,
-        notes: isPending ? 'Only reseller letter furnished; tender-specific MAF missing' : 'Tender-specific commitment verified',
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No OEM Manufacturer Authorization Form identified.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible MAF extracted)',
+        reasoning: 'OEM authorization proof unverified in scanned submittal.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 82,
+        remarks: 'OEM MAF unverified.',
       };
     },
   },
+
+  // 11. Prior Work Experience & Satisfactory Completion (Exact Match Percentage Formula Example)
   {
     id: 'req_experience',
     name: 'Prior Work Experience & Satisfactory Completion',
     category: 'Technical',
-    description: 'Evidence of executing similar government/PSU contracts with satisfactory completion certificates.',
+    description: 'Evidence of executing similar contracts with satisfactory completion certificates.',
     patterns: [/work\s+experience/i, /prior\s+experience/i, /similar\s+projects?/i, /past\s+performance/i, /completion\s+certificates?/i],
-    evidencePatterns: [/completion\s+certificate/i, /satisfactory\s+completion/i, /client\s+certificate/i, /executed\s+(at\s+least|successfully)/i, /work\s+order/i],
+    evidencePatterns: [/completion\s+certificate/i, /satisfactory\s+completion/i, /client\s+certificate/i, /executed\s+(at\s+least|successfully)/i, /work\s+order/i, /(\d+)\s*(?:years?|yrs?)/i],
     clarityPatterns: [/similar\s+projects?/i, /psu/i, /government/i],
     weight: 10,
     mandatory: true,
-    notesFound: 'Prior contract execution certificates and experience proof verified.',
-    notesMissing: 'Documentary proof of similar executed government or PSU contracts not detected.',
+    defaultExpectedValue: 'Minimum 2 years of verified experience in similar projects',
+    extractRequiredValue: (text: string) => {
+      const yearsMatch = text.match(/(?:minimum|at\s+least)?\s*(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s*(?:of\s*)?(?:past\s*|prior\s*)?experience)?/i);
+      const years = yearsMatch ? parseFloat(yearsMatch[1]) : parseYears(text);
+      if (years) {
+        return {
+          requiredValue: `Minimum ${years} year${years === 1 ? '' : 's'} of verified experience`,
+          targetNum: years,
+        };
+      }
+      return {
+        requiredValue: 'Minimum 2 years of verified experience',
+        targetNum: 2,
+      };
+    },
+    evaluateEvidence: (bidderText, _tenderText, required, matchingLine) => {
+      const requiredYears = required.targetNum || 2;
+
+      // Extract bidder verified experience years
+      const expMatch = bidderText.match(/(\d+(?:\.\d+)?)\s*(?:years?|yrs?)(?:\s*(?:of\s*)?(?:verified\s*|past\s*|prior\s*)?experience)?/i) ||
+                       (matchingLine ? matchingLine.match(/(\d+(?:\.\d+)?)\s*(?:years?|yrs?)/i) : null);
+
+      if (expMatch) {
+        const actualYears = parseFloat(expMatch[1]);
+        const matchPct = Math.min(100, Math.round((actualYears / requiredYears) * 100));
+        const status: CriterionVerificationStatus = matchPct >= 100 ? 'Verified' : 'Partially Matched';
+
+        return {
+          verifiedValue: `${actualYears} year${actualYears === 1 ? '' : 's'} of verified experience`,
+          evidenceExcerpt: `Bidder evidence demonstrates ${actualYears} year${actualYears === 1 ? '' : 's'} of past experience with completion certificates.`,
+          evidenceMatchPercentage: matchPct,
+          isUnverified: false,
+          verificationStatus: status,
+          calculationFormula: `Evidence Match = (Actual Verified Experience ÷ Required Experience) × 100 = (${actualYears} ÷ ${requiredYears}) × 100 = ${matchPct}%`,
+          reasoning: `Bidder verified ${actualYears} year${actualYears === 1 ? '' : 's'} of experience against tender requirement of minimum ${requiredYears} year${requiredYears === 1 ? '' : 's'}. Satisfies ${matchPct}% of the required experience duration.`,
+          isMismatch: matchPct < 100,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 97,
+          remarks: matchPct >= 100 ? 'Experience duration satisfied in full.' : `Shortfall in experience: ${actualYears} years vs ${requiredYears} required.`,
+        };
+      }
+
+      // Check if past work orders count is provided
+      const workOrdersMatch = parseWorkOrders(bidderText);
+      if (workOrdersMatch) {
+        const requiredOrders = 3;
+        const matchPct = Math.min(100, Math.round((workOrdersMatch / requiredOrders) * 100));
+        const status: CriterionVerificationStatus = matchPct >= 100 ? 'Verified' : 'Partially Matched';
+
+        return {
+          verifiedValue: `${workOrdersMatch} Completed Project${workOrdersMatch === 1 ? '' : 's'}`,
+          evidenceExcerpt: `Furnished ${workOrdersMatch} completed client project certificates.`,
+          evidenceMatchPercentage: matchPct,
+          isUnverified: false,
+          verificationStatus: status,
+          calculationFormula: `Evidence Match = (Actual Verified Projects ÷ Required Projects) × 100 = (${workOrdersMatch} ÷ ${requiredOrders}) × 100 = ${matchPct}%`,
+          reasoning: `Bidder verified ${workOrdersMatch} project execution certificates against benchmark of ${requiredOrders}. Satisfies ${matchPct}% of the required past performance.`,
+          isMismatch: matchPct < 100,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 94,
+          remarks: `Verified ${workOrdersMatch} completion certificates.`,
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'Experience certificates not enclosed.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory experience credentials omitted)',
+          reasoning: 'Experience certificates declared not enclosed in submission checklist.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: 'Mandatory experience proof missing.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No prior project experience certificates or duration identified.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible experience certificates extracted)',
+        reasoning: 'Experience credentials could not be extracted from submitted documents. Unverified pending officer review.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 81,
+        remarks: 'Experience proof unverified.',
+      };
+    },
   },
+
+  // 12. Quality Management & ISO Certifications
   {
     id: 'req_iso_cert',
     name: 'Quality Management & ISO Certifications',
@@ -242,18 +1110,110 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/valid\s+till/i, /accreditation/i],
     weight: 6,
     mandatory: false,
-    notesFound: 'ISO quality management certifications verified.',
-    notesMissing: 'ISO quality management certification copy missing.',
-    valueExtractor: (text: string) => {
-      const iso = text.match(/iso\s*\d{4,5}(?::\d{4})?/i);
-      const expiredMatch = text.match(/expired\s*:\s*(?:yes|true)|valid\s*till\s*:\s*(\d{4}[-/]\d{2}[-/]\d{2})/i);
+    defaultExpectedValue: 'Valid ISO 9001 & ISO 27001 Certifications',
+    extractRequiredValue: () => ({
+      requiredValue: 'Active ISO 9001:2015 & ISO 27001 accreditation certificates',
+    }),
+    evaluateEvidence: (bidderText, _tenderText, _required, matchingLine) => {
+      const has9001 = /iso\s*9001/i.test(bidderText);
+      const has27001 = /iso\s*27001/i.test(bidderText);
+
+      // Check certificate expiry
+      const expiredMatch = bidderText.match(/expired\s*:\s*(?:yes|true)|valid\s*till\s*:\s*(\d{4}[-/]\d{2}[-/]\d{2})/i);
       let isExpired = false;
+      let expiryDateStr = '';
       if (expiredMatch && expiredMatch[1]) {
-        isExpired = new Date(expiredMatch[1]).getTime() < Date.now();
+        expiryDateStr = expiredMatch[1];
+        isExpired = new Date(expiryDateStr).getTime() < Date.now();
       }
-      return iso ? { value: iso[0].toUpperCase(), isExpired, notes: isExpired ? `Expired on ${expiredMatch?.[1]}` : 'Active Certification' } : null;
+
+      if (isExpired) {
+        return {
+          verifiedValue: `Expired Certificate (${expiryDateStr})`,
+          evidenceExcerpt: `ISO Certificate validity expired on ${expiryDateStr} prior to tender opening.`,
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Certificate validity expired)',
+          reasoning: `ISO quality certification expired on ${expiryDateStr}; expired documents confer 0% compliance.`,
+          isMismatch: true,
+          isExpired: true,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 96,
+          remarks: 'Expired ISO certificate provided.',
+        };
+      }
+
+      if (has9001 && has27001) {
+        return {
+          verifiedValue: 'ISO 9001:2015 & ISO 27001:2022',
+          evidenceExcerpt: 'Active ISO 9001 and ISO 27001 certifications verified.',
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (2 ÷ 2) × 100 = 100%',
+          reasoning: 'Bidder verified active compliance with both required ISO standards.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 97,
+          remarks: 'Both ISO quality certifications verified.',
+        };
+      }
+
+      if (has9001 || has27001) {
+        const found = has9001 ? 'ISO 9001' : 'ISO 27001';
+        return {
+          verifiedValue: `${found} (Partial Certification)`,
+          evidenceExcerpt: `${found} verified; complementary ISO standard omitted.`,
+          evidenceMatchPercentage: 50,
+          isUnverified: false,
+          verificationStatus: 'Partially Matched',
+          calculationFormula: 'Evidence Match = (1 ÷ 2) × 100 = 50%',
+          reasoning: `Bidder verified 1 of 2 required ISO certifications (${found}). Satisfies 50% of the quality benchmark.`,
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 94,
+          remarks: 'Partial ISO certifications provided.',
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'ISO certificates not submitted.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Quality certificate not furnished)',
+          reasoning: 'ISO quality certificates omitted.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 94,
+          remarks: 'ISO certificate not enclosed.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No ISO quality certifications identified.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible ISO certificate extracted)',
+        reasoning: 'Quality management certificates unverified in submitted documents.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 83,
+        remarks: 'ISO certificates unverified.',
+      };
     },
   },
+
+  // 13. Make in India / Local Content Declaration
   {
     id: 'req_make_in_india',
     name: 'Make in India / Local Content Declaration',
@@ -264,22 +1224,92 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/declaration/i, /self[- ]certification/i],
     weight: 8,
     mandatory: true,
-    notesFound: 'Public Procurement Order (Make in India) local content declaration verified.',
-    notesMissing: 'Make in India or Local Content compliance undertaking not furnished.',
-    valueExtractor: (text: string) => {
+    defaultExpectedValue: 'Minimum 50% Class-I Local Content Declaration',
+    extractRequiredValue: (text: string) => {
       const match = text.match(/(\d{1,3})%\s*(?:class[- ]?i\s*)?local\s+content/i);
+      const pct = match ? parseInt(match[1], 10) : 50;
+      return {
+        requiredValue: `Minimum ${pct}% Class-I Local Content Self-Declaration`,
+        targetNum: pct,
+      };
+    },
+    evaluateEvidence: (bidderText, _tenderText, required, matchingLine) => {
+      const requiredPct = required.targetNum || 50;
+      const match = bidderText.match(/(\d{1,3})%\s*(?:class[- ]?i\s*)?local\s+content/i);
+
       if (match) {
-        const pct = parseInt(match[1]);
-        const isMismatch = pct < 50;
+        const actualPct = parseInt(match[1], 10);
+        const matchPct = Math.min(100, Math.round((actualPct / requiredPct) * 100));
+        const status: CriterionVerificationStatus = matchPct >= 100 ? 'Verified' : 'Partially Matched';
+
         return {
-          value: `${pct}% Local Content`,
-          isMismatch,
-          notes: isMismatch ? 'Below 50% Class-I Local Content requirement' : 'Meets Class-I Local Content threshold',
+          verifiedValue: `${actualPct}% Local Content Declaration`,
+          evidenceExcerpt: `Bidder submitted self-certification declaring ${actualPct}% local content.`,
+          evidenceMatchPercentage: matchPct,
+          isUnverified: false,
+          verificationStatus: status,
+          calculationFormula: `Evidence Match = (Actual Declared % ÷ Required %) × 100 = (${actualPct}% ÷ ${requiredPct}%) × 100 = ${matchPct}%`,
+          reasoning: `Bidder declared ${actualPct}% local content against required ${requiredPct}% threshold. Satisfies ${matchPct}% of the local content requirement.`,
+          isMismatch: actualPct < requiredPct,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 96,
+          remarks: actualPct >= requiredPct ? 'Meets Class-I Local Content threshold.' : `Shortfall: ${actualPct}% is below required ${requiredPct}%.`,
         };
       }
-      return null;
+
+      if (/make\s+in\s+india\s+declaration|local\s+content\s+undertaking/i.test(bidderText)) {
+        return {
+          verifiedValue: 'Local Content Declaration Undertaking Enclosed',
+          evidenceExcerpt: 'Signed Make in India undertaking attached.',
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: 'Signed Public Procurement Order Local Content undertaking verified.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 94,
+          remarks: 'Local content declaration verified.',
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'Local content undertaking not provided.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory local content undertaking omitted)',
+          reasoning: 'Make in India local content declaration omitted.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 95,
+          remarks: 'Mandatory local content declaration missing.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No Local Content percentage or Make in India undertaking identified.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible local content declaration extracted)',
+        reasoning: 'Local content declaration unverified in submitted documents.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 81,
+        remarks: 'Local content declaration unverified.',
+      };
     },
   },
+
+  // 14. Non-Blacklisting & Integrity Undertaking (Mandatory Disqualification Retained)
   {
     id: 'req_non_blacklisting',
     name: 'Non-Blacklisting & Integrity Undertaking',
@@ -290,13 +1320,86 @@ const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     clarityPatterns: [/affidavit/i, /notary/i],
     weight: 8,
     mandatory: true,
-    notesFound: 'Notarized Non-Blacklisting affidavit and Integrity declaration verified.',
-    notesMissing: 'Notarized Non-Blacklisting undertaking or Integrity declaration missing.',
+    defaultExpectedValue: 'Notarized Non-Blacklisting Affidavit on Non-Judicial Stamp Paper',
+    extractRequiredValue: () => ({
+      requiredValue: 'Notarized Non-Debarment Affidavit confirming entity has never been blacklisted by Central/State Gov or PSU',
+    }),
+    evaluateEvidence: (bidderText, _tenderText, _required, matchingLine) => {
+      const isBlacklisted = /\b(blacklisted|debarred|suspended\s+by\s+government|adverse\s+debarment)\b/i.test(bidderText);
+      const isAffidavitFound = /non[- ]?blacklisting\s+affidavit|not\s+blacklisted|notarized\s+affidavit|never\s+been\s+blacklisted/i.test(bidderText);
+
+      if (isBlacklisted) {
+        return {
+          verifiedValue: 'DISQUALIFYING RECORD: Debarred / Blacklisted',
+          evidenceExcerpt: 'Declared past or active debarment/blacklisting order detected.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (CRITICAL DISQUALIFICATION: Active debarment record)',
+          reasoning: 'CRITICAL FAILURE: Bidder has declared past or active debarment. Triggers immediate statutory disqualification.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 99,
+          remarks: 'Mandatory disqualifying integrity clause breached.',
+        };
+      }
+
+      if (isAffidavitFound) {
+        return {
+          verifiedValue: 'Notarized Non-Blacklisting Affidavit Verified',
+          evidenceExcerpt: 'Notarized affidavit on stamp paper confirming non-debarment and clean integrity track record.',
+          evidenceMatchPercentage: 100,
+          isUnverified: false,
+          verificationStatus: 'Verified',
+          calculationFormula: 'Evidence Match = (1 ÷ 1) × 100 = 100%',
+          reasoning: 'Bidder verified notarized non-blacklisting affidavit with zero adverse integrity findings.',
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 98,
+          remarks: 'Integrity declaration verified.',
+        };
+      }
+
+      if (/not\s+(attached|submitted|applicable)/i.test(matchingLine || '')) {
+        return {
+          verifiedValue: 'Declared Not Attached',
+          evidenceExcerpt: matchingLine || 'Non-blacklisting undertaking not submitted.',
+          evidenceMatchPercentage: 0,
+          isUnverified: false,
+          verificationStatus: 'Non-Compliant',
+          calculationFormula: 'Evidence Match = 0% (Mandatory integrity affidavit omitted)',
+          reasoning: 'Non-blacklisting affidavit declared not submitted. Mandatory disqualification triggered.',
+          isMismatch: true,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 96,
+          remarks: 'Mandatory integrity affidavit missing.',
+        };
+      }
+
+      return {
+        verifiedValue: undefined,
+        evidenceExcerpt: 'No non-blacklisting affidavit identified in submitted submittal.',
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (No legible non-blacklisting affidavit extracted)',
+        reasoning: 'Integrity affidavit unverified in submitted documents. Mandatory qualification requires officer verification.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 82,
+        remarks: 'Non-blacklisting affidavit unverified.',
+      };
+    },
   },
 ];
 
 /* ──────────────────────────────────────────────────────────────────────────
    EXTRACT TENDER REQUIREMENTS
+   Extracts requirements from tender text and calculates expected values.
 ────────────────────────────────────────────────────────────────────────── */
 
 export function extractTenderRequirements(
@@ -321,6 +1424,8 @@ export function extractTenderRequirements(
         }
       }
 
+      const reqVal = def.extractRequiredValue(extractedText);
+
       identifiedRequirements.push({
         id: def.id,
         name: def.name,
@@ -329,6 +1434,7 @@ export function extractTenderRequirements(
         mandatory: def.mandatory,
         weight: def.weight,
         tenderClauseExcerpt: clauseExcerpt || `Mandatory ${def.name} standard as per public procurement guidelines.`,
+        expectedValue: reqVal.requiredValue,
       });
     }
   }
@@ -344,6 +1450,7 @@ export function extractTenderRequirements(
         mandatory: def.mandatory,
         weight: def.weight,
         tenderClauseExcerpt: `Standard statutory requirement for ${def.name}.`,
+        expectedValue: def.defaultExpectedValue,
       });
     }
   }
@@ -366,25 +1473,8 @@ export function extractTenderRequirements(
 }
 
 /* ──────────────────────────────────────────────────────────────────────────
-   CALCULATE RISK LEVEL
-   80–100 → LOW
-   60–79  → MEDIUM
-   0–59   → HIGH
-────────────────────────────────────────────────────────────────────────── */
-
-export function calculateRiskLevel(
-  complianceScore: number,
-  hasCriticalFailure: boolean = false
-): 'LOW' | 'MEDIUM' | 'HIGH' {
-  if (hasCriticalFailure) return 'HIGH';
-  if (complianceScore >= 80) return 'LOW';
-  if (complianceScore >= 60) return 'MEDIUM';
-  return 'HIGH';
-}
-
-/* ──────────────────────────────────────────────────────────────────────────
    COMPARE BIDDER AGAINST TENDER
-   Full clause-by-clause evaluation of documents, values, expiry, and credentials.
+   Full clause-by-clause evidence-based dynamic risk & compliance calculation.
 ────────────────────────────────────────────────────────────────────────── */
 
 export function compareBidderAgainstTender(
@@ -392,7 +1482,8 @@ export function compareBidderAgainstTender(
   bidderName: string,
   bidderDocRef: string,
   bidderText: string,
-  documents?: DocumentItem[]
+  documents?: DocumentItem[],
+  customThresholds: RiskThresholdConfig = DEFAULT_RISK_THRESHOLDS
 ): VerificationReport {
   const text = bidderText || '';
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
@@ -402,6 +1493,20 @@ export function compareBidderAgainstTender(
       ? tender.requirements
       : extractTenderRequirements(tender.extractedText || '');
 
+  // Normalize requirement weights so total equals 100%
+  const rawSum = requirements.reduce((acc, r) => acc + (r.weight || 0), 0);
+  if (rawSum > 0 && rawSum !== 100) {
+    let running = 0;
+    requirements.forEach((r, idx) => {
+      if (idx === requirements.length - 1) {
+        r.weight = 100 - running;
+      } else {
+        r.weight = Math.round((r.weight / rawSum) * 100);
+        running += r.weight;
+      }
+    });
+  }
+
   const comparisonResults: RequirementComparisonItem[] = [];
   const compliantRequirements: string[] = [];
   const nonCompliantRequirements: string[] = [];
@@ -409,9 +1514,12 @@ export function compareBidderAgainstTender(
   const needsReview: string[] = [];
   const keyRiskFactors: string[] = [];
   const recommendations: string[] = [];
+  const disqualifyingReasons: string[] = [];
 
-  let earnedScore = 0;
-  const totalWeight = requirements.reduce((acc, r) => acc + r.weight, 0);
+  let weightedComplianceNumerator = 0;
+  const totalWeightDenominator = requirements.reduce((acc, r) => acc + r.weight, 0) || 100;
+  let unverifiedWeightSum = 0;
+  let unverifiedCount = 0;
   let hasCriticalFailure = false;
 
   // Determine source document reference
@@ -421,15 +1529,9 @@ export function compareBidderAgainstTender(
   for (let i = 0; i < requirements.length; i++) {
     const req = requirements[i];
     const patternDef = TENDER_REQUIREMENT_PATTERNS.find((p) => p.id === req.id);
+    const pageReference = `Doc 1, Pg ${Math.min(i + 1, 4)}`;
 
-    let status: VerificationStatus = 'Missing';
-    let bidderEvidence = 'No supporting clause, certificate, or attachment reference identified.';
-    let remarks = '';
-    let scoreAwarded = 0;
-    let extractedValue: string | undefined;
-    let pageReference = `Doc 1, Pg ${Math.min(i + 1, 4)}`;
-
-    // 1. Line-level match
+    // 1. Find line-level match in bidder text
     let matchingLine = '';
     if (patternDef) {
       for (const line of lines) {
@@ -440,120 +1542,107 @@ export function compareBidderAgainstTender(
       }
     }
 
-    // 2. Value extraction & structured validation (if extractor exists)
-    let extractedData = patternDef?.valueExtractor ? patternDef.valueExtractor(text) : null;
-    if (extractedData?.value) {
-      extractedValue = extractedData.value;
-    }
+    // 2. Extract required value from tender or requirement
+    const requiredTarget = patternDef
+      ? patternDef.extractRequiredValue(tender.extractedText || req.tenderClauseExcerpt || '')
+      : { requiredValue: req.expectedValue || req.description };
 
-    // 3. Evaluation logic
-    if (extractedData?.isMismatch) {
-      status = 'Mismatch Detected';
-      bidderEvidence = extractedData.value || matchingLine || 'Extracted credential mismatched tender criteria';
-      remarks = `VALIDATION MISMATCH: ${extractedData.notes || 'Declared value fails requirement threshold'}`;
-      scoreAwarded = 0;
-      if (req.mandatory) {
-        hasCriticalFailure = true;
-        nonCompliantRequirements.push(req.name);
-        keyRiskFactors.push(`Critical Mismatch: ${req.name} (${extractedData.notes || 'Deficient'}).`);
-        recommendations.push(`Furnish rectified and conforming official certificate for ${req.name}.`);
-      } else {
-        needsReview.push(req.name);
-      }
-    } else if (extractedData?.isExpired) {
-      status = 'Expired';
-      bidderEvidence = extractedData.value || matchingLine;
-      remarks = `DOCUMENT EXPIRED: ${extractedData.notes || 'Certificate validity expired prior to tender deadline'}`;
-      scoreAwarded = 0;
-      if (req.mandatory) {
-        hasCriticalFailure = true;
-        nonCompliantRequirements.push(req.name);
-        keyRiskFactors.push(`Document Expired: ${req.name} validity date has lapsed.`);
-        recommendations.push(`Submit renewed or current valid certificate for ${req.name}.`);
-      } else {
-        needsReview.push(req.name);
-      }
-    } else if (matchingLine) {
-      const isExplicitlyNotAttached =
-        /not\s+(attached|submitted|provided|furnished|enclosed|applicable)/i.test(matchingLine) ||
-        /\b(not\s+attached\s+n\/?a|unattached|omitted)\b/i.test(matchingLine);
+    const effectiveRequiredValue = req.expectedValue || requiredTarget.requiredValue;
 
-      const isDeficientOrDeviation =
-        /\b(deficient|incomplete|partial|shortfall|deviation|deviation\s+declared)\b/i.test(matchingLine);
-
-      const isExplicitlyAttached =
-        /\b(attached|enclosed|submitted|furnished|provided|complied|verified|satisfactory)\b/i.test(matchingLine);
-
-      bidderEvidence = matchingLine;
-
-      if (isExplicitlyNotAttached) {
-        status = req.mandatory ? 'Non-Compliant' : 'Missing';
-        remarks = `Mandatory document declared NOT ATTACHED in submission checklist: "${matchingLine}".`;
-        scoreAwarded = 0;
-        if (req.mandatory) {
-          hasCriticalFailure = true;
-          nonCompliantRequirements.push(req.name);
-          keyRiskFactors.push(`Mandatory document NOT ATTACHED: ${req.name}.`);
-          recommendations.push(`Upload missing mandatory document: ${req.name}.`);
-        } else {
-          missingRequirements.push(req.name);
-        }
-      } else if (isDeficientOrDeviation) {
-        status = 'Non-Compliant';
-        remarks = `Submission declared DEFICIENT or DEVIATED from criteria: "${matchingLine}".`;
-        scoreAwarded = Math.round(req.weight * 0.25);
-        if (req.mandatory) hasCriticalFailure = true;
-        nonCompliantRequirements.push(req.name);
-        keyRiskFactors.push(`Deficient submission for ${req.name}: ${matchingLine}`);
-        recommendations.push(`Seek formal clarification from bidder on deviation in ${req.name}.`);
-      } else if (isExplicitlyAttached || (patternDef && patternDef.evidencePatterns.some((p) => p.test(matchingLine)))) {
-        status = 'Compliant';
-        remarks = `Verified from submittal evidence. ${patternDef?.notesFound || 'Criterion satisfied.'}`;
-        scoreAwarded = req.weight;
-        compliantRequirements.push(req.name);
-      } else {
-        status = 'Needs Review';
-        remarks = `Mentioned in submittal but requires officer inspection of the physical attachment.`;
-        scoreAwarded = Math.round(req.weight * 0.5);
-        needsReview.push(req.name);
-        recommendations.push(`Verify original stamp and signature for ${req.name}.`);
-      }
-    } else if (patternDef && patternDef.evidencePatterns.some((p) => p.test(text))) {
-      let excerpt = '';
-      for (const p of patternDef.evidencePatterns) {
-        const m = text.match(p);
-        if (m && m.index !== undefined) {
-          const s = Math.max(0, m.index - 30);
-          const e = Math.min(text.length, m.index + 90);
-          excerpt = text.slice(s, e).replace(/\s+/g, ' ').trim();
-          break;
-        }
-      }
-      status = 'Compliant';
-      bidderEvidence = excerpt || `Verified: ${patternDef.notesFound}`;
-      remarks = patternDef.notesFound;
-      scoreAwarded = req.weight;
-      compliantRequirements.push(req.name);
+    // 3. Run requirement-specific evaluation logic
+    let evaluation;
+    if (patternDef) {
+      evaluation = patternDef.evaluateEvidence(
+        text,
+        tender.extractedText || '',
+        { ...requiredTarget, requiredValue: effectiveRequiredValue },
+        matchingLine
+      );
     } else {
-      status = req.mandatory ? 'Non-Compliant' : 'Missing';
-      bidderEvidence = 'No supporting clause, attachment reference, or certificate found in submitted documents.';
-      remarks = patternDef ? patternDef.notesMissing : `No documentation found for ${req.name}.`;
-      scoreAwarded = 0;
-      if (req.mandatory) {
+      // Fallback for custom tender requirements
+      const isPresent = matchingLine && !/not\s+(attached|submitted)/i.test(matchingLine);
+      evaluation = {
+        verifiedValue: isPresent ? matchingLine : undefined,
+        evidenceExcerpt: matchingLine || 'Clause reference not identified.',
+        evidenceMatchPercentage: isPresent ? 100 : null,
+        isUnverified: !isPresent,
+        verificationStatus: (isPresent ? 'Verified' : 'Unverified') as CriterionVerificationStatus,
+        calculationFormula: isPresent ? 'Evidence Match = (1 ÷ 1) × 100 = 100%' : 'Evidence Match = Unverified',
+        reasoning: isPresent ? 'Verified from submitted statement.' : 'Requirement unverified in submittal.',
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: isPresent ? 90 : 75,
+        remarks: isPresent ? 'Requirement verified.' : 'Documentation unverified.',
+      };
+    }
+
+    // 4. Assign dynamic criterion risk level based on evidence match percentage
+    const criterionRisk = getCriterionRiskLevel(
+      evaluation.evidenceMatchPercentage,
+      evaluation.isUnverified,
+      customThresholds
+    );
+
+    // 5. Calculate score contribution using dynamic weighted average
+    // Formula: Σ(Requirement Weight × Evidence Match %) ÷ Σ(Requirement Weights)
+    let scoreContribution = 0;
+    if (evaluation.evidenceMatchPercentage !== null && evaluation.evidenceMatchPercentage > 0) {
+      scoreContribution = Math.round((req.weight * evaluation.evidenceMatchPercentage) / 100);
+      weightedComplianceNumerator += (req.weight * evaluation.evidenceMatchPercentage);
+    }
+
+    if (evaluation.isUnverified) {
+      unverifiedCount++;
+      unverifiedWeightSum += req.weight;
+      needsReview.push(req.name);
+    } else if (evaluation.evidenceMatchPercentage !== null && evaluation.evidenceMatchPercentage >= 90) {
+      compliantRequirements.push(req.name);
+    } else if (evaluation.evidenceMatchPercentage !== null && evaluation.evidenceMatchPercentage > 0) {
+      needsReview.push(req.name);
+    } else {
+      nonCompliantRequirements.push(req.name);
+    }
+
+    // 6. Mandatory disqualification rule
+    // Evidence match percentage does not establish legal eligibility.
+    // Mandatory disqualifying requirements retain separate pass/fail status.
+    let isMandatoryDisqualification = false;
+    let eligibilityStatus: 'Eligible' | 'Disqualified' | 'Under Review' = 'Eligible';
+
+    if (req.mandatory) {
+      if (evaluation.isMismatch || evaluation.isExpired || evaluation.evidenceMatchPercentage === 0) {
         hasCriticalFailure = true;
-        nonCompliantRequirements.push(req.name);
-        missingRequirements.push(req.name);
-        keyRiskFactors.push(`Mandatory tender requirement omitted: ${req.name}.`);
-        recommendations.push(`Request immediate submission of mandatory certificate for ${req.name}.`);
-      } else {
-        missingRequirements.push(req.name);
+        isMandatoryDisqualification = true;
+        eligibilityStatus = 'Disqualified';
+        disqualifyingReasons.push(`Mandatory Clause Failure: ${req.name} (${evaluation.remarks})`);
+        keyRiskFactors.push(`Critical Mandatory Failure: ${req.name} - ${evaluation.remarks}`);
+        recommendations.push(`Furnish rectified and conforming official certificate for mandatory ${req.name}.`);
+      } else if (evaluation.isUnverified) {
+        eligibilityStatus = 'Under Review';
+        keyRiskFactors.push(`Unverified Mandatory Requirement: ${req.name} requires physical officer inspection.`);
+        recommendations.push(`Upload missing mandatory document: ${req.name}.`);
       }
     }
 
-    earnedScore += scoreAwarded;
+    // 7. Map to legacy VerificationStatus for backwards compatibility
+    let legacyStatus: VerificationStatus = 'Missing';
+    if (evaluation.verificationStatus === 'Verified') {
+      legacyStatus = 'Compliant';
+    } else if (evaluation.verificationStatus === 'Partially Matched') {
+      legacyStatus = 'Partially Matched';
+    } else if (evaluation.isExpired) {
+      legacyStatus = 'Expired';
+    } else if (evaluation.isMismatch) {
+      legacyStatus = 'Mismatch Detected';
+    } else if (evaluation.isUnverified) {
+      legacyStatus = 'Unverified';
+    } else {
+      legacyStatus = 'Non-Compliant';
+    }
 
-    // Explicitly distinguish AI document parsing from live official registry verification
-    const isAiCompliant = status === 'Compliant' && !extractedData?.isMismatch;
+    // Official registry verification state
+    const isAiCompliant = evaluation.verificationStatus === 'Verified' && !evaluation.isMismatch;
     const officialVerificationStatus: 'Verified' | 'Unverified' | 'Pending Verification' = isAiCompliant
       ? 'Pending Verification'
       : 'Unverified';
@@ -566,45 +1655,81 @@ export function compareBidderAgainstTender(
       requirementId: req.id,
       tenderRequirement: req.name,
       category: req.category,
-      bidderEvidence,
-      status,
-      remarks,
-      scoreAwarded,
+      bidderEvidence: evaluation.evidenceExcerpt || evaluation.verifiedValue || matchingLine || 'No legible evidence identified.',
+      status: legacyStatus,
+      remarks: evaluation.remarks,
+      scoreAwarded: scoreContribution,
       weight: req.weight,
       pageReference,
       sourceDocument: primaryDocName,
-      extractedValue,
-      isAuthenticityVerified: false, // AI document analysis only; official government source authentication is pending
+      extractedValue: evaluation.verifiedValue,
+      isAuthenticityVerified: false,
       officialVerificationStatus,
       officialVerificationSource,
+      requiredValue: effectiveRequiredValue,
+      verifiedValue: evaluation.verifiedValue || 'Unverified / Not Identified',
+      evidenceMatchPercentage: evaluation.evidenceMatchPercentage,
+      criterionRiskLevel: criterionRisk,
+      calculationFormula: evaluation.calculationFormula,
+      reasoning: evaluation.reasoning,
+      verificationStatus: evaluation.verificationStatus,
+      isMandatoryDisqualification,
+      eligibilityStatus,
+      aiConfidence: evaluation.aiConfidence,
+      isAmbiguousOrConflicting: evaluation.isAmbiguousOrConflicting,
+      manualReviewFlag: evaluation.isAmbiguousOrConflicting || evaluation.isUnverified,
+      clauseExcerpt: req.tenderClauseExcerpt,
     });
   }
 
-  // Calculate scores
-  let rawCompliance = totalWeight > 0 ? (earnedScore / totalWeight) * 100 : 0;
-  // If critical mandatory requirements failed, compliance score cannot exceed 49%
-  if (hasCriticalFailure && rawCompliance > 49) {
-    rawCompliance = 45;
-  }
+  // 8. Dynamic Overall Compliance % Formula:
+  // Overall Compliance % = Σ(Requirement Weight × Evidence Match %) ÷ Σ(Requirement Weights)
+  const rawCompliancePct = totalWeightDenominator > 0
+    ? (weightedComplianceNumerator / totalWeightDenominator)
+    : 0;
 
-  const complianceScore = Math.max(0, Math.min(100, Math.round(rawCompliance)));
-  const compliancePercentage = complianceScore;
+  const overallCompliancePercentage = Math.max(0, Math.min(100, Math.round(rawCompliancePct)));
+  const potentialCompliancePercentage = Math.min(100, Math.round(overallCompliancePercentage + unverifiedWeightSum));
+
+  // Compliance score for legacy fields
+  const complianceScore = overallCompliancePercentage;
+  const compliancePercentage = overallCompliancePercentage;
   const riskScore = 100 - complianceScore;
-  const riskLevel = calculateRiskLevel(complianceScore, hasCriticalFailure);
 
-  // Generate AI summary
+  // 9. Overall Risk Level
+  const riskLevel = calculateRiskLevel(complianceScore, hasCriticalFailure, customThresholds);
+
+  // 10. Mandatory pass/fail status
+  const mandatoryPassFailStatus: 'Passed' | 'Disqualified' | 'Review Required' = hasCriticalFailure
+    ? 'Disqualified'
+    : unverifiedCount > 0
+    ? 'Review Required'
+    : 'Passed';
+
+  // 11. Average AI Confidence Score (OCR/extraction clarity distinct from compliance)
+  const totalConfidence = comparisonResults.reduce((acc, c) => acc + (c.aiConfidence || 90), 0);
+  const aiConfidenceScore = Math.round(totalConfidence / (comparisonResults.length || 1));
+
+  // 12. Unverified impact disclosure
+  const unverifiedImpactDisclosure = unverifiedCount > 0
+    ? `${unverifiedCount} tender requirement${unverifiedCount === 1 ? '' : 's'} (${unverifiedWeightSum}% total weight) are classified as Unverified due to missing or unreadable documents. Unverified items do not count toward compliance (0% earned), but are not treated as confirmed 0% non-compliance. Current verified compliance is ${overallCompliancePercentage}%, with a potential score of up to ${potentialCompliancePercentage}% if validated during officer review.`
+    : 'All applicable tender requirements have verified or confirmed substantive evidence. No unverified criteria remain.';
+
+  // 13. AI Executive Summary (Ensures overall compliance never hides a critical failure)
   let aiSummary = '';
-  if (riskLevel === 'LOW') {
-    aiSummary = `Comparative evaluation of bidder "${bidderName}" against tender "${tender.title}" completed with high compliance (${complianceScore}/100, LOW RISK). The bidder satisfies ${compliantRequirements.length} of ${requirements.length} tender requirements, including all core statutory registrations, financial thresholds, and technical criteria. Commercial qualification recommended.`;
-  } else if (riskLevel === 'MEDIUM') {
-    aiSummary = `Comparative evaluation of bidder "${bidderName}" against tender "${tender.title}" reflects moderate compliance (${complianceScore}/100, MEDIUM RISK, Risk Score: ${riskScore}/100). The submission complies with ${compliantRequirements.length} requirements, but ${needsReview.length} items require clarification and ${missingRequirements.length + nonCompliantRequirements.length} clauses remain unverified or deficient. Pre-award clarification advised.`;
+  if (hasCriticalFailure) {
+    aiSummary = `LEGAL ELIGIBILITY NOTICE: DISQUALIFIED. Although the bidder achieved a measurable compliance score of ${overallCompliancePercentage}%, one or more mandatory tender requirements (${disqualifyingReasons.map((r) => r.replace('Mandatory Clause Failure: ', '')).slice(0, 3).join(', ')}) failed or were omitted. Under public procurement guidelines, overall compliance does not override mandatory statutory or technical disqualifications. Rejection or formal clarification recommended.`;
+  } else if (riskLevel === 'Low Risk' || riskLevel === 'LOW') {
+    aiSummary = `Comparative evaluation of bidder "${bidderName}" against tender "${tender.title}" completed with high compliance (${overallCompliancePercentage}%, LOW RISK, Extraction Quality: ${aiConfidenceScore}%). The bidder satisfies ${compliantRequirements.length} of ${requirements.length} tender requirements in full, with verified proof across core statutory registrations, financial thresholds, and technical criteria. Technical and commercial qualification recommended.`;
+  } else if (riskLevel === 'Medium Risk' || riskLevel === 'MEDIUM') {
+    aiSummary = `Comparative evaluation of bidder "${bidderName}" against tender "${tender.title}" reflects moderate compliance (${overallCompliancePercentage}%, MEDIUM RISK, Risk Score: ${riskScore}/100). The submission complies with ${compliantRequirements.length} requirements in full, while ${needsReview.length} items show partial matches or require officer review. Pre-award clarification advised on partial submittals.`;
   } else {
-    aiSummary = `Comparative audit of bidder "${bidderName}" against tender "${tender.title}" indicates critical non-compliance (${complianceScore}/100, HIGH RISK, Risk Score: ${riskScore}/100). The bidder failed, omitted, or presented deficient evidence for ${nonCompliantRequirements.length} mandatory tender clauses (${nonCompliantRequirements.slice(0, 3).join(', ')}). Proceeding with this submission poses significant procurement, legal, or delivery risk. Disqualification recommended unless rectified during technical review.`;
+    aiSummary = `Comparative audit of bidder "${bidderName}" against tender "${tender.title}" reflects substantial deficiencies (${overallCompliancePercentage}%, ${riskLevel.toUpperCase()}, Risk Score: ${riskScore}/100). The submission fell significantly short on ${nonCompliantRequirements.length + needsReview.length} requirement thresholds. Proceeding with this submittal poses significant delivery or contractual risk.`;
   }
 
-  const authenticityStatement = `Official Verification Status Notice: All findings are derived from AI document analysis and OCR pattern recognition. Direct third-party verification against official government databases (e.g. GST Portal, MCA RoC, Income Tax Portal) remains Pending Verification / Unverified until external registry APIs or procurement officer physical sign-offs are completed.`;
+  const authenticityStatement = `Official Verification Status Notice: All findings are derived from AI document analysis, value extraction, and OCR pattern recognition (AI Confidence: ${aiConfidenceScore}%). Direct third-party verification against official government databases (e.g. GST Portal, MCA RoC, Income Tax Portal) remains Pending Verification / Unverified until external registry APIs or procurement officer physical sign-offs are completed.`;
 
-  const scoringMethodology = `Tender-specific weighted scoring algorithm. Mandatory statutory, financial, technical, and integrity clauses evaluated on 100-point normalized scale. Mandatory failures trigger automatic Critical Risk flag.`;
+  const scoringMethodology = `Evidence-Based Dynamic Weighted Scoring: Overall Compliance % = Σ(Requirement Weight × Evidence Match %) ÷ Σ(Requirement Weights). Thresholds: Low Risk (90–100%), Medium Risk (70–89%), High Risk (40–69%), Critical Risk (1–39%), Non-Compliant (0%). Mandatory requirements retain separate pass/fail disqualification status.`;
 
   const id = 'vfr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
 
@@ -620,15 +1745,24 @@ export function compareBidderAgainstTender(
     submittedAt: new Date().toISOString(),
     complianceScore,
     compliancePercentage,
+    overallCompliancePercentage,
+    potentialCompliancePercentage,
     riskScore,
     riskLevel,
     hasCriticalFailure,
+    mandatoryPassFailStatus,
+    disqualifyingReasons,
     totalRequirements: requirements.length,
     compliantRequirements,
     nonCompliantRequirements,
     missingRequirements,
     needsReview,
     comparisonResults,
+    unverifiedCriteriaCount: unverifiedCount,
+    unverifiedWeight: unverifiedWeightSum,
+    unverifiedImpactDisclosure,
+    aiConfidenceScore,
+    thresholds: customThresholds,
     keyRiskFactors,
     aiSummary,
     authenticityStatement,

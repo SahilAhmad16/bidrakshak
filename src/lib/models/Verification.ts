@@ -13,15 +13,24 @@ export interface IVerification extends Document {
   documents?: DocumentItem[];
   complianceScore: number;
   compliancePercentage: number;
+  overallCompliancePercentage?: number;
+  potentialCompliancePercentage?: number;
   riskScore: number;
-  riskLevel: 'LOW' | 'MEDIUM' | 'HIGH';
+  riskLevel: string;
   hasCriticalFailure?: boolean;
+  mandatoryPassFailStatus?: 'Passed' | 'Disqualified' | 'Review Required';
+  disqualifyingReasons?: string[];
   totalRequirements: number;
   compliantRequirements: string[];
   nonCompliantRequirements: string[];
   missingRequirements: string[];
   needsReview: string[];
   comparisonResults: RequirementComparisonItem[];
+  unverifiedCriteriaCount?: number;
+  unverifiedWeight?: number;
+  unverifiedImpactDisclosure?: string;
+  aiConfidenceScore?: number;
+  thresholds?: any;
   keyRiskFactors: string[];
   aiSummary: string;
   authenticityStatement?: string;
@@ -55,14 +64,23 @@ const VerificationSchema = new Schema<IVerification>(
     ],
     complianceScore: { type: Number, required: true, min: 0, max: 100 },
     compliancePercentage: { type: Number, required: true, min: 0, max: 100 },
+    overallCompliancePercentage: { type: Number, default: 0 },
+    potentialCompliancePercentage: { type: Number, default: 0 },
     riskScore: { type: Number, required: true, min: 0, max: 100 },
-    riskLevel: { type: String, required: true, enum: ['LOW', 'MEDIUM', 'HIGH'] },
+    riskLevel: { type: String, required: true },
     hasCriticalFailure: { type: Boolean, default: false },
+    mandatoryPassFailStatus: { type: String, enum: ['Passed', 'Disqualified', 'Review Required'], default: 'Passed' },
+    disqualifyingReasons: [String],
     totalRequirements: { type: Number, default: 0 },
     compliantRequirements: [String],
     nonCompliantRequirements: [String],
     missingRequirements: [String],
     needsReview: [String],
+    unverifiedCriteriaCount: { type: Number, default: 0 },
+    unverifiedWeight: { type: Number, default: 0 },
+    unverifiedImpactDisclosure: { type: String, default: '' },
+    aiConfidenceScore: { type: Number, default: 95 },
+    thresholds: Schema.Types.Mixed,
     comparisonResults: [
       {
         id: String,
@@ -78,6 +96,21 @@ const VerificationSchema = new Schema<IVerification>(
         sourceDocument: String,
         extractedValue: String,
         isAuthenticityVerified: Boolean,
+        officialVerificationStatus: String,
+        officialVerificationSource: String,
+        requiredValue: String,
+        verifiedValue: String,
+        evidenceMatchPercentage: Schema.Types.Mixed,
+        criterionRiskLevel: String,
+        calculationFormula: String,
+        reasoning: String,
+        verificationStatus: String,
+        isMandatoryDisqualification: Boolean,
+        eligibilityStatus: String,
+        aiConfidence: Number,
+        isAmbiguousOrConflicting: Boolean,
+        manualReviewFlag: Boolean,
+        clauseExcerpt: String,
       },
     ],
     keyRiskFactors: [String],

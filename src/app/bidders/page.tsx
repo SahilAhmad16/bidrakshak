@@ -29,6 +29,7 @@ import {
   RefreshCw,
   Edit,
   Save,
+  Trash2,
 } from 'lucide-react';
 
 export default function BidderLibraryPage() {
@@ -43,6 +44,10 @@ export default function BidderLibraryPage() {
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSuccess, setProfileSuccess] = useState('');
   const [profileError, setProfileError] = useState('');
+
+  // Delete application state
+  const [deletingAppId, setDeletingAppId] = useState<string | null>(null);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
 
   // Profile Form State
   const [companyName, setCompanyName] = useState('');
@@ -124,6 +129,24 @@ export default function BidderLibraryPage() {
       setProfileError(err instanceof Error ? err.message : 'Error updating profile');
     } finally {
       setSavingProfile(false);
+    }
+  };
+
+  const handleDeleteApplication = async (appId: string) => {
+    setDeletingAppId(appId);
+    try {
+      const res = await fetch(`/api/applications/${appId}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const d = await res.json();
+        alert(d.error || 'Failed to delete application.');
+        return;
+      }
+      setApplications((prev) => prev.filter((a) => a.id !== appId));
+      setDeleteConfirmId(null);
+    } catch {
+      alert('Error deleting application.');
+    } finally {
+      setDeletingAppId(null);
     }
   };
 
@@ -357,6 +380,36 @@ export default function BidderLibraryPage() {
                             <Eye className="w-3.5 h-3.5" />
                             <span>Tender RFP</span>
                           </Link>
+
+                          {/* Delete application button */}
+                          {deleteConfirmId === app.id ? (
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteApplication(app.id)}
+                                disabled={deletingAppId === app.id}
+                                className="px-2 py-1.5 text-[10px] font-bold text-white bg-red-600 hover:bg-red-500 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+                              >
+                                {deletingAppId === app.id ? 'Deleting...' : 'Confirm'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setDeleteConfirmId(null)}
+                                className="px-2 py-1.5 text-[10px] font-bold text-slate-600 dark:text-slate-300 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 rounded-lg transition-colors cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmId(app.id)}
+                              className="p-2 text-slate-400 hover:text-red-500 dark:hover:text-red-400 transition-colors rounded-lg cursor-pointer"
+                              title="Delete Application"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );

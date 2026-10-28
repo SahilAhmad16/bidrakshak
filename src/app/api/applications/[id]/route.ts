@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { dbStore } from '@/lib/db';
-import { extractTextFromPdf } from '@/lib/pdf-extractor';
+import { extractStructuredPdf } from '@/lib/pdf-extractor';
 import { DocumentItem } from '@/types';
 
 export async function GET(
@@ -77,13 +77,17 @@ export async function PATCH(
           const fileName = file.name || 'bidder_document.pdf';
           try {
             const buffer = Buffer.from(await file.arrayBuffer());
-            const parsed = await extractTextFromPdf(buffer);
+            const parsed = await extractStructuredPdf(buffer);
             documents.push({
               fileName,
               fileReference: fileName,
-              extractedText: parsed.trim(),
-              status: parsed ? 'Processed' : 'Failed',
+              extractedText: parsed.text.trim(),
+              status: parsed.text.trim() ? 'Processed' : 'Failed',
               fileSize: file.size,
+              pages: parsed.pages,
+              pageCount: parsed.pageCount,
+              isScanned: parsed.isScanned,
+              hasUnreadableText: parsed.hasUnreadableText,
             });
           } catch {
             documents.push({
@@ -118,5 +122,29 @@ export async function PATCH(
   } catch (err) {
     console.error('[Update Application Error]', err);
     return NextResponse.json({ error: 'Failed to update application.' }, { status: 500 });
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const user = await getSessionUser();
+    if (!user) {
+      return NextResponse.json({ error: 'Unauthorized. Please log in.' }, { status: 401 });
+    }
+
+    const { id } = await context.params;
+    const deleted = await dbStore.deleteApplication(id, user.id, user.role);
+
+    if (!deleted) {
+      return NextResponse.json({ error: 'Application could not be deleted or was not found.' }, { status: 404 });
+    }
+
+    return NextResponse.json({ success: true, message: 'Application deleted successfully.' });
+  } catch (err) {
+    console.error('[Delete Application Error]', err);
+    return NextResponse.json({ error: 'Failed to delete application.' }, { status: 500 });
   }
 }

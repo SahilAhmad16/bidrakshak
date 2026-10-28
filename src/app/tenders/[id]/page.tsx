@@ -36,6 +36,7 @@ import {
   Play,
   Eye,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 
 export default function TenderDetailPage({
@@ -72,6 +73,10 @@ export default function TenderDetailPage({
   // Verification Run State
   const [verifyingAppId, setVerifyingAppId] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
+
+  // Application delete state
+  const [deleteAppConfirmId, setDeleteAppConfirmId] = useState<string | null>(null);
+  const [deletingAppId, setDeletingAppId] = useState<string | null>(null);
 
   const fetchTenderDetails = async () => {
     try {
@@ -143,15 +148,13 @@ export default function TenderDetailPage({
   };
 
   // Submit Bidder Application (Draft or Final)
+  // Bidder evidence (files/text) is OPTIONAL - allows submitting company details without PDFs
   const handleApplySubmit = async (isDraft: boolean) => {
     if (!bidderName.trim()) {
       setAppError('Please enter the bidder / organization name.');
       return;
     }
-    if (!isDraft && bidderFiles.length === 0 && !bidderText.trim()) {
-      setAppError('Please attach at least one bid document (PDF) or furnish submission details.');
-      return;
-    }
+    // For non-draft: allow submission without evidence (system will flag Missing Evidence per requirement)
 
     setSubmittingApp(true);
     setAppError('');
@@ -215,6 +218,24 @@ export default function TenderDetailPage({
     } catch (err: unknown) {
       alert(err instanceof Error ? err.message : 'Verification failed');
       setVerifyingAppId(null);
+    }
+  };
+
+  const handleDeleteApplication = async (appId: string) => {
+    setDeletingAppId(appId);
+    try {
+      const res = await fetch(`/api/applications/${appId}`, { method: 'DELETE' });
+      if (!res.ok) {
+        const d = await res.json();
+        alert(d.error || 'Failed to delete application.');
+        return;
+      }
+      setApplications((prev) => prev.filter((a) => a.id !== appId));
+      setDeleteAppConfirmId(null);
+    } catch {
+      alert('Error deleting application.');
+    } finally {
+      setDeletingAppId(null);
     }
   };
 
@@ -535,6 +556,36 @@ export default function TenderDetailPage({
                                   >
                                     <ExternalLink className="w-4 h-4" />
                                   </Link>
+                                )}
+
+                                {/* Delete application (from officer/creator perspective) */}
+                                {deleteAppConfirmId === app.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteApplication(app.id)}
+                                      disabled={deletingAppId === app.id}
+                                      className="px-2 py-1 text-[10px] font-bold text-white bg-red-600 hover:bg-red-500 rounded-lg cursor-pointer disabled:opacity-50"
+                                    >
+                                      {deletingAppId === app.id ? '...' : 'Delete'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setDeleteAppConfirmId(null)}
+                                      className="px-2 py-1 text-[10px] font-bold text-slate-500 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 rounded-lg cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDeleteAppConfirmId(app.id)}
+                                    className="p-1.5 text-slate-400 hover:text-red-500 transition-colors rounded-lg cursor-pointer"
+                                    title="Remove this application"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
                                 )}
                               </div>
                             </td>

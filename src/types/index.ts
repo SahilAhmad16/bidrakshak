@@ -24,6 +24,13 @@ export type CriterionVerificationStatus =
   | 'Non-Compliant'
   | 'Unverified';
 
+export type VerificationResultCategory =
+  | 'Matched'
+  | 'Partially Matched'
+  | 'Non-Compliant'
+  | 'Missing Evidence'
+  | 'Needs Manual Review';
+
 export interface RiskThresholdConfig {
   lowRiskMin: number;      // default: 90 (90–100%: Low Risk)
   mediumRiskMin: number;   // default: 70 (70–89%: Medium Risk)
@@ -102,6 +109,9 @@ export interface RequirementComparisonItem {
   isAmbiguousOrConflicting?: boolean;
   manualReviewFlag?: boolean;
   clauseExcerpt?: string;
+  resultCategory?: VerificationResultCategory;
+  matchingResultExplanation?: string;
+  sourcePage?: number;
 }
 
 export interface VerificationFeedback {
@@ -119,6 +129,9 @@ export interface DocumentItem {
   status: DocumentProcessingStatus;
   fileSize?: number;
   pageCount?: number;
+  pages?: Array<{ pageNumber: number; text: string; hasTables?: boolean }>;
+  isScanned?: boolean;
+  hasUnreadableText?: boolean;
   uploadedAt?: string;
 }
 
@@ -151,6 +164,12 @@ export interface VerificationReport {
   mandatoryPassFailStatus?: 'Passed' | 'Disqualified' | 'Review Required';
   disqualifyingReasons?: string[];
   totalRequirements: number;
+  matchedCount?: number;
+  partiallyMatchedCount?: number;
+  nonCompliantCount?: number;
+  missingEvidenceCount?: number;
+  needsManualReviewCount?: number;
+  unreadableDocumentsCount?: number;
   compliantRequirements: string[];
   nonCompliantRequirements: string[];
   missingRequirements: string[];

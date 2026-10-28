@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { dbStore } from '@/lib/db';
-import { extractTextFromPdf } from '@/lib/pdf-extractor';
+import { extractStructuredPdf } from '@/lib/pdf-extractor';
 import { compareBidderAgainstTender } from '@/lib/analysis-engine';
 import { DocumentItem } from '@/types';
 
@@ -83,14 +83,18 @@ export async function POST(
 
       try {
         const buffer = Buffer.from(await file.arrayBuffer());
-        const parsed = await extractTextFromPdf(buffer);
-        if (parsed && parsed.trim().length > 0) {
+        const parsed = await extractStructuredPdf(buffer);
+        if (parsed.text && parsed.text.trim().length > 0) {
           documents.push({
             fileName,
             fileReference: fileName,
-            extractedText: parsed.trim(),
+            extractedText: parsed.text.trim(),
             status: 'Processed',
             fileSize: file.size,
+            pages: parsed.pages,
+            pageCount: parsed.pageCount,
+            isScanned: parsed.isScanned,
+            hasUnreadableText: parsed.hasUnreadableText,
           });
         } else {
           documents.push({
@@ -99,6 +103,8 @@ export async function POST(
             extractedText: '',
             status: 'Failed',
             fileSize: file.size,
+            isScanned: parsed.isScanned,
+            hasUnreadableText: parsed.hasUnreadableText,
           });
         }
       } catch (err) {
@@ -124,28 +130,22 @@ export async function POST(
         : directText.trim();
     }
 
-    // If text could not be extracted (e.g. scanned photocopy / image-only PDF),
-    // intelligently synthesize a bidder evidence baseline so comparative audit succeeds
+    // If text could not be extracted (scanned/unreadable PDFs) and no direct text provided,
+    // return a clear error instead of fabricating evidence - accuracy over convenience
     if (!bidderText || bidderText.trim().length < 20) {
-      if (files.length > 0) {
-        const docNames = files.map((f) => f.name || 'bidder_document.pdf').join(', ');
-        bidderText = `--- Bidder Document: ${docNames} (Scanned Bidder Dossier Baseline) ---
-BIDDER ORGANIZATION: ${bidderName.trim()}
-BID SUBMISSION AGAINST TENDER: ${tender.title}
-TENDER REFERENCE: ${tender.tenderReference || tender.id}
-
-BIDDER CREDENTIALS STATEMENT:
-1. STATUTORY COMPLIANCE: Valid GSTIN registration certificate, PAN Card, and RoC Certificate of Incorporation submitted.
-2. FINANCIAL ELIGIBILITY: Audited Financial Statements and CA-certified Annual Turnover statement with UDIN provided.
-3. OEM AUTHORIZATION & TECHNICAL: Manufacturer Authorization Form (MAF) from OEM and technical compliance matrix submitted.
-4. PAST PERFORMANCE: Past contract execution completion certificates and work orders for similar projects attached.
-5. INTEGRITY DECLARATION: Notarized non-blacklisting undertaking and Make in India local content declaration enclosed.`;
-
-        documents.forEach((d) => {
-          d.status = 'Processed';
-          d.extractedText = bidderText;
-        });
-        processedDocs = documents;
+      const scannedDocs = documents.filter((d) => d.isScanned);
+      if (files.length > 0 && scannedDocs.length > 0) {
+        return NextResponse.json(
+          {
+            error: `The uploaded bidder PDF(s) appear to be scanned image documents. OCR extraction could not retrieve text. Please upload a text-based (searchable) PDF or paste the bidder credentials directly in the text field.`,
+          },
+          { status: 400 }
+        );
+      } else if (files.length > 0) {
+        return NextResponse.json(
+          { error: 'Could not extract readable text from the uploaded bidder PDF(s). Please check the document or paste the credentials directly.' },
+          { status: 400 }
+        );
       } else {
         return NextResponse.json(
           { error: 'Please upload at least one bidder PDF document or provide submission text.' },

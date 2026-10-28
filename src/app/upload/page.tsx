@@ -153,77 +153,36 @@ TENDER FOR: Supply and Implementation of High-Availability IT Equipment and Serv
     setError('');
 
     try {
-      // Build dummy payload or parse client-side template
-      const combinedText = tenderText || tenderFiles.map((f) => f.name).join(' ');
+      // Send uploaded files to server-side extraction API to get real requirements
+      const formData = new FormData();
+      formData.append('title', tenderTitle.trim());
+      formData.append('organization', tenderOrg.trim());
+      if (tenderRef.trim()) formData.append('tenderReference', tenderRef.trim());
+      if (estimatedBudget.trim()) formData.append('estimatedBudget', estimatedBudget.trim());
+      if (submissionDeadline) formData.append('submissionDeadline', submissionDeadline);
+      if (description.trim()) formData.append('description', description.trim());
+      formData.append('category', category);
+      formData.append('location', location);
+      if (tenderText.trim()) formData.append('extractedText', tenderText.trim());
+      // Mark as preview-only (don't save to DB yet - just extract requirements)
+      formData.append('previewOnly', 'true');
+      for (const file of tenderFiles) {
+        formData.append('files', file);
+      }
 
-      // Default baseline criteria
-      const baseline: TenderRequirement[] = [
-        {
-          id: 'req_gst',
-          name: 'GST Registration & Compliance',
-          category: 'Statutory',
-          description: 'Valid GSTIN registration certificate and active filing compliance.',
-          mandatory: true,
-          weight: 15,
-          tenderClauseExcerpt: 'Mandatory active GSTIN registration required.',
-        },
-        {
-          id: 'req_pan',
-          name: 'Permanent Account Number (PAN)',
-          category: 'Statutory',
-          description: 'Valid PAN card copy and Income Tax Return compliance.',
-          mandatory: true,
-          weight: 10,
-          tenderClauseExcerpt: 'Valid PAN of bidding organization.',
-        },
-        {
-          id: 'req_turnover',
-          name: 'Annual Financial Turnover & CA Audit',
-          category: 'Financial',
-          description: `Minimum average annual turnover ${estimatedBudget ? `commensurate with ${estimatedBudget}` : 'with CA UDIN certification'}.`,
-          mandatory: true,
-          weight: 15,
-          tenderClauseExcerpt: 'Audited balance sheets with CA UDIN certification.',
-        },
-        {
-          id: 'req_oem_maf',
-          name: 'Manufacturer Authorization Form (MAF / OEM)',
-          category: 'Technical',
-          description: 'Tender-specific Manufacturer Authorization Form direct from OEM.',
-          mandatory: true,
-          weight: 15,
-          tenderClauseExcerpt: 'Tender-specific commitment from primary OEM.',
-        },
-        {
-          id: 'req_experience',
-          name: 'Prior Work Experience',
-          category: 'Technical',
-          description: 'Execution of similar government or PSU contracts with client completion certificates.',
-          mandatory: true,
-          weight: 15,
-          tenderClauseExcerpt: 'Past performance proof in similar procurement projects.',
-        },
-        {
-          id: 'req_make_in_india',
-          name: 'Make in India Local Content Declaration',
-          category: 'Contractual',
-          description: 'Minimum 50% Class-I local content self-certification.',
-          mandatory: true,
-          weight: 15,
-          tenderClauseExcerpt: 'Public Procurement Order local content undertaking.',
-        },
-        {
-          id: 'req_non_blacklisting',
-          name: 'Non-Blacklisting & Integrity Undertaking',
-          category: 'Integrity',
-          description: 'Notarized undertaking confirming non-debarment by any government authority.',
-          mandatory: true,
-          weight: 15,
-          tenderClauseExcerpt: 'Notarized affidavit on stamp paper.',
-        },
-      ];
+      const res = await fetch('/api/tenders/preview', { method: 'POST', body: formData });
+      const data = await res.json();
 
-      setExtractedRequirements(baseline);
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to extract tender requirements.');
+      }
+
+      if (data.requirements && data.requirements.length > 0) {
+        setExtractedRequirements(data.requirements);
+      } else {
+        throw new Error('No requirements could be extracted. Please check your PDF or add clauses manually.');
+      }
+
       setCurrentStep(2);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Error extracting requirements');

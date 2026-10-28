@@ -65,11 +65,9 @@ export async function POST(
       return NextResponse.json({ error: 'Maximum 10 PDF documents allowed per application submittal.' }, { status: 400 });
     }
 
-    if (!isDraft && files.length === 0 && (!directText || directText.trim().length < 20)) {
-      return NextResponse.json(
-        { error: 'Please upload at least one bid document (PDF) or furnish submission credentials.' },
-        { status: 400 }
-      );
+    if (!isDraft && files.length === 0 && (!directText || directText.trim().length < 5)) {
+      // Allow submission with only company registration details (no PDF) for partial bid tracking
+      // The analysis engine will mark all requirements as 'Missing Evidence'
     }
 
     const documents: DocumentItem[] = [];
@@ -144,30 +142,21 @@ export async function POST(
         : directText.trim();
     }
 
-    // Synthesize structured dossier if direct text or files provided
+    // Enforce evidence requirement: do not fabricate evidence if extraction fails
+    // Missing/unreadable PDFs should be clearly flagged, not silently replaced with dummy text
     if (!extractedText || extractedText.trim().length < 20) {
-      const docNames = files.map((f) => f.name || 'bid_document.pdf').join(', ') || 'Bidder Submittal';
-      extractedText = `--- Bidder Document: ${docNames} ---
-BIDDER: ${bidderName.trim()}
-APPLYING FOR TENDER: ${tender.title}
-TENDER REFERENCE: ${tender.tenderReference}
-PAN: ${companyPan || 'AAACA9999P'}
-GSTIN: ${companyGstin || '27ABCDE1234F1Z5'}
-UDYAM: ${companyUdyam || 'UDYAM-MH-02-0012345'}
-TURNOVER: ${companyTurnover || 'INR 18.5 Crores'}
-
-BIDDER COMPLIANCE DOSSIER:
-1. Statutory Registrations attached: GST certificate, PAN, RoC Incorporation.
-2. Financials: Audited balance sheets for 3 years with CA UDIN certification.
-3. OEM MAF: Tender-specific manufacturer authorization attached.
-4. Experience: 3 Government project completion certificates.
-5. Make in India: 65% Class-I local content declaration.
-6. Integrity: Notarized non-blacklisting affidavit on stamp paper.`;
-
-      documents.forEach((d) => {
-        d.status = 'Processed';
-        d.extractedText = extractedText;
-      });
+      if (files.length > 0) {
+        // PDFs were uploaded but text couldn't be extracted (likely scanned)
+        // Store them as failed docs but still create application as Draft pending manual upload
+        const errMsg = documents.some((d) => d.isScanned)
+          ? 'The uploaded PDF(s) appear to be scanned. Could not extract text for automated matching. Please upload a searchable PDF or paste your credentials below.'
+          : 'Could not extract text from the uploaded PDF(s). Please ensure the files are valid searchable PDFs.';
+        return NextResponse.json({ error: errMsg }, { status: 400 });
+      }
+      // No files at all - allow draft without evidence
+      if (isDraft) {
+        extractedText = '';
+      }
     }
 
     try {

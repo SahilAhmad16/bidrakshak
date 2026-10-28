@@ -1,4 +1,4 @@
-import {
+import type {
   TenderRequirement,
   RequirementComparisonItem,
   VerificationReport,
@@ -8,9 +8,10 @@ import {
   RiskLevel,
   CriterionRiskLevel,
   CriterionVerificationStatus,
+  VerificationResultCategory,
   RiskThresholdConfig,
   DocumentItem,
-} from '@/types';
+} from '../types/index.ts';
 
 /* ──────────────────────────────────────────────────────────────────────────
    CONFIGURABLE RISK THRESHOLDS
@@ -1315,8 +1316,8 @@ export const TENDER_REQUIREMENT_PATTERNS: RequirementPatternDef[] = [
     name: 'Non-Blacklisting & Integrity Undertaking',
     category: 'Integrity',
     description: 'Notarized affidavit stating non-debarment / non-blacklisting by any Government or PSU entity.',
-    patterns: [/blacklisting/i, /non[- ]?blacklisting/i, /debarment/i, /non[- ]?debarment/i, /integrity\s+pact/i, /vigilance/i],
-    evidencePatterns: [/non[- ]?blacklisting/i, /not\s+blacklisted/i, /affidavit/i, /stamp\s+paper/i, /notarized/i, /non[- ]?debarred/i],
+    patterns: [/\bblacklist(?:ed|ing)?\b/i, /non[- ]?blacklisting/i, /\bdebarr(?:ed|ment)?\b/i, /non[- ]?debarment/i, /integrity\s+pact/i, /vigilance/i],
+    evidencePatterns: [/\bblacklist(?:ed|ing)?\b/i, /non[- ]?blacklisting/i, /not\s+blacklisted/i, /\bdebarr(?:ed|ment)?\b/i, /affidavit/i, /stamp\s+paper/i, /notarized/i, /non[- ]?debarred/i],
     clarityPatterns: [/affidavit/i, /notary/i],
     weight: 8,
     mandatory: true,
@@ -1477,6 +1478,116 @@ export function extractTenderRequirements(
    Full clause-by-clause evidence-based dynamic risk & compliance calculation.
 ────────────────────────────────────────────────────────────────────────── */
 
+export interface EvidenceLocation {
+  sourceDocument: string;
+  pageReference: string;
+  sourcePage?: number;
+  matchedLine: string;
+  matchedExcerpt: string;
+  isScannedOrUnreadable: boolean;
+}
+
+export function findEvidenceForRequirement(
+  patternDef: RequirementPatternDef | undefined,
+  documents?: DocumentItem[],
+  fallbackText?: string
+): EvidenceLocation {
+  // 1. Search in structured documents and their individual pages
+  if (documents && documents.length > 0) {
+    for (const doc of documents) {
+      // Check if document was detected as scanned / unreadable
+      if (doc.isScanned || doc.hasUnreadableText) {
+        if (!doc.extractedText || doc.extractedText.trim().length < 20) {
+          return {
+            sourceDocument: doc.fileName,
+            pageReference: `Scanned Document (Pg 1)`,
+            sourcePage: 1,
+            matchedLine: '',
+            matchedExcerpt: `Scanned image PDF without searchable OCR text. Requires physical officer inspection.`,
+            isScannedOrUnreadable: true,
+          };
+        }
+      }
+
+      // Check per-page text if available
+      if (doc.pages && doc.pages.length > 0) {
+        for (const p of doc.pages) {
+          const lines = p.text.split('\n').map((l) => l.trim()).filter(Boolean);
+          for (const line of lines) {
+            const isMatch = patternDef
+              ? patternDef.evidencePatterns.some((pattern) => pattern.test(line)) ||
+                patternDef.patterns.some((pattern) => pattern.test(line))
+              : false;
+
+            if (isMatch) {
+              return {
+                sourceDocument: doc.fileName,
+                pageReference: `Page ${p.pageNumber}`,
+                sourcePage: p.pageNumber,
+                matchedLine: line,
+                matchedExcerpt: line,
+                isScannedOrUnreadable: false,
+              };
+            }
+          }
+        }
+      }
+
+      // Check full document text
+      if (doc.extractedText) {
+        const lines = doc.extractedText.split('\n').map((l) => l.trim()).filter(Boolean);
+        for (const line of lines) {
+          const isMatch = patternDef
+            ? patternDef.evidencePatterns.some((pattern) => pattern.test(line)) ||
+              patternDef.patterns.some((pattern) => pattern.test(line))
+            : false;
+
+          if (isMatch) {
+            return {
+              sourceDocument: doc.fileName,
+              pageReference: `Page 1`,
+              sourcePage: 1,
+              matchedLine: line,
+              matchedExcerpt: line,
+              isScannedOrUnreadable: false,
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Check direct submission text
+  if (fallbackText && fallbackText.trim()) {
+    const lines = fallbackText.split('\n').map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      const isMatch = patternDef
+        ? patternDef.evidencePatterns.some((pattern) => pattern.test(line)) ||
+          patternDef.patterns.some((pattern) => pattern.test(line))
+        : false;
+
+      if (isMatch) {
+        return {
+          sourceDocument: 'Direct Submission Entry',
+          pageReference: 'Direct Entry',
+          matchedLine: line,
+          matchedExcerpt: line,
+          isScannedOrUnreadable: false,
+        };
+      }
+    }
+  }
+
+  // 3. Not found in dossier
+  return {
+    sourceDocument: 'Not Submitted in Dossier',
+    pageReference: 'N/A',
+    matchedLine: '',
+    matchedExcerpt: '',
+    isScannedOrUnreadable: false,
+  };
+}
+
 export function compareBidderAgainstTender(
   tender: TenderRecord,
   bidderName: string,
@@ -1485,8 +1596,13 @@ export function compareBidderAgainstTender(
   documents?: DocumentItem[],
   customThresholds: RiskThresholdConfig = DEFAULT_RISK_THRESHOLDS
 ): VerificationReport {
-  const text = bidderText || '';
-  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
+  let text = bidderText || '';
+  if (!text.trim() && documents && documents.length > 0) {
+    text = documents
+      .map((d) => d.extractedText || (d.pages ? d.pages.map((p) => p.text).join('\n') : ''))
+      .filter(Boolean)
+      .join('\n\n');
+  }
 
   const requirements =
     tender.requirements && tender.requirements.length > 0
@@ -1516,31 +1632,26 @@ export function compareBidderAgainstTender(
   const recommendations: string[] = [];
   const disqualifyingReasons: string[] = [];
 
+  let matchedCount = 0;
+  let partiallyMatchedCount = 0;
+  let nonCompliantCount = 0;
+  let missingEvidenceCount = 0;
+  let needsManualReviewCount = 0;
+
   let weightedComplianceNumerator = 0;
   const totalWeightDenominator = requirements.reduce((acc, r) => acc + r.weight, 0) || 100;
   let unverifiedWeightSum = 0;
   let unverifiedCount = 0;
   let hasCriticalFailure = false;
 
-  // Determine source document reference
-  const primaryDocName = documents && documents.length > 0 ? documents[0].fileName : bidderDocRef || 'bidder_evidence.pdf';
-
   // Evaluate each requirement
   for (let i = 0; i < requirements.length; i++) {
     const req = requirements[i];
     const patternDef = TENDER_REQUIREMENT_PATTERNS.find((p) => p.id === req.id);
-    const pageReference = `Doc 1, Pg ${Math.min(i + 1, 4)}`;
 
-    // 1. Find line-level match in bidder text
-    let matchingLine = '';
-    if (patternDef) {
-      for (const line of lines) {
-        if (patternDef.patterns.some((p) => p.test(line)) || patternDef.evidencePatterns.some((p) => p.test(line))) {
-          matchingLine = line;
-          break;
-        }
-      }
-    }
+    // 1. Accurately find source document and exact page reference
+    const evidenceLoc = findEvidenceForRequirement(patternDef, documents, text);
+    const matchingLine = evidenceLoc.matchedLine;
 
     // 2. Extract required value from tender or requirement
     const requiredTarget = patternDef
@@ -1550,8 +1661,37 @@ export function compareBidderAgainstTender(
     const effectiveRequiredValue = req.expectedValue || requiredTarget.requiredValue;
 
     // 3. Run requirement-specific evaluation logic
-    let evaluation;
-    if (patternDef) {
+    let evaluation: {
+      verifiedValue?: string;
+      evidenceExcerpt?: string;
+      evidenceMatchPercentage: number | null;
+      isUnverified: boolean;
+      verificationStatus: CriterionVerificationStatus;
+      calculationFormula: string;
+      reasoning: string;
+      isMismatch: boolean;
+      isExpired: boolean;
+      isAmbiguousOrConflicting: boolean;
+      aiConfidence: number;
+      remarks: string;
+    };
+
+    if (evidenceLoc.isScannedOrUnreadable) {
+      evaluation = {
+        verifiedValue: undefined,
+        evidenceExcerpt: `Unreadable scanned document "${evidenceLoc.sourceDocument}". Physical inspection required.`,
+        evidenceMatchPercentage: null,
+        isUnverified: true,
+        verificationStatus: 'Unverified',
+        calculationFormula: 'Evidence Match = Unverified (Scanned/Unreadable document)',
+        reasoning: `Document "${evidenceLoc.sourceDocument}" is a scanned image without machine-readable text. Physical officer inspection required.`,
+        isMismatch: false,
+        isExpired: false,
+        isAmbiguousOrConflicting: false,
+        aiConfidence: 40,
+        remarks: 'Scanned photocopy detected. Physical verification required.',
+      };
+    } else if (patternDef) {
       evaluation = patternDef.evaluateEvidence(
         text,
         tender.extractedText || '',
@@ -1563,7 +1703,7 @@ export function compareBidderAgainstTender(
       const isPresent = matchingLine && !/not\s+(attached|submitted)/i.test(matchingLine);
       evaluation = {
         verifiedValue: isPresent ? matchingLine : undefined,
-        evidenceExcerpt: matchingLine || 'Clause reference not identified.',
+        evidenceExcerpt: matchingLine || 'Clause reference not identified in submitted dossier.',
         evidenceMatchPercentage: isPresent ? 100 : null,
         isUnverified: !isPresent,
         verificationStatus: (isPresent ? 'Verified' : 'Unverified') as CriterionVerificationStatus,
@@ -1577,72 +1717,129 @@ export function compareBidderAgainstTender(
       };
     }
 
-    // 4. Assign dynamic criterion risk level based on evidence match percentage
-    const criterionRisk = getCriterionRiskLevel(
-      evaluation.evidenceMatchPercentage,
-      evaluation.isUnverified,
-      customThresholds
-    );
+    // 4. Map into the 5 standard verification result categories:
+    // - Matched
+    // - Partially Matched
+    // - Non-Compliant
+    // - Missing Evidence
+    // - Needs Manual Review
+    let resultCategory: VerificationResultCategory;
+    let matchingResultExplanation = '';
 
-    // 5. Calculate score contribution using dynamic weighted average
-    // Formula: Σ(Requirement Weight × Evidence Match %) ÷ Σ(Requirement Weights)
+    if (evidenceLoc.isScannedOrUnreadable) {
+      resultCategory = 'Needs Manual Review';
+      matchingResultExplanation = `Document "${evidenceLoc.sourceDocument}" contains unreadable scanned text. Officer manual review required.`;
+      needsManualReviewCount++;
+      unverifiedCount++;
+      unverifiedWeightSum += req.weight;
+      needsReview.push(req.name);
+    } else if (evaluation.isAmbiguousOrConflicting) {
+      resultCategory = 'Needs Manual Review';
+      matchingResultExplanation = `Conflicting information detected in submitted evidence. Manual officer review required.`;
+      needsManualReviewCount++;
+      unverifiedCount++;
+      unverifiedWeightSum += req.weight;
+      needsReview.push(req.name);
+    } else if (evaluation.isExpired) {
+      resultCategory = 'Non-Compliant';
+      matchingResultExplanation = `Certificate validity has expired (${evaluation.verifiedValue || 'Expired'}). Does not satisfy requirement.`;
+      nonCompliantCount++;
+      nonCompliantRequirements.push(req.name);
+    } else if (evaluation.evidenceMatchPercentage !== null && evaluation.evidenceMatchPercentage >= 100 && !evaluation.isMismatch) {
+      resultCategory = 'Matched';
+      matchingResultExplanation = `100% compliant with tender specification (${evaluation.verifiedValue || 'Verified'}).`;
+      matchedCount++;
+      compliantRequirements.push(req.name);
+    } else if (evaluation.evidenceMatchPercentage !== null && evaluation.evidenceMatchPercentage > 0) {
+      resultCategory = 'Partially Matched';
+      matchingResultExplanation = `Partial compliance (${evaluation.evidenceMatchPercentage}%): ${evaluation.reasoning}`;
+      partiallyMatchedCount++;
+      needsReview.push(req.name);
+    } else if (evaluation.isMismatch || (evaluation.evidenceMatchPercentage === 0 && !evaluation.isUnverified)) {
+      resultCategory = 'Non-Compliant';
+      matchingResultExplanation = evaluation.reasoning || `Does not comply with mandatory requirement.`;
+      nonCompliantCount++;
+      nonCompliantRequirements.push(req.name);
+    } else if (evaluation.isUnverified && (!evidenceLoc.matchedLine || !evaluation.verifiedValue)) {
+      resultCategory = 'Missing Evidence';
+      matchingResultExplanation = `Required documentation or certificates not found in uploaded submittal.`;
+      missingEvidenceCount++;
+      missingRequirements.push(req.name);
+      unverifiedCount++;
+      unverifiedWeightSum += req.weight;
+    } else {
+      resultCategory = 'Needs Manual Review';
+      matchingResultExplanation = evaluation.reasoning || `Submittal requires manual officer verification.`;
+      needsManualReviewCount++;
+      unverifiedCount++;
+      unverifiedWeightSum += req.weight;
+      needsReview.push(req.name);
+    }
+
+    // 5. Score contribution calculated with deterministic weighted formula
     let scoreContribution = 0;
-    if (evaluation.evidenceMatchPercentage !== null && evaluation.evidenceMatchPercentage > 0) {
+    if (resultCategory === 'Matched') {
+      scoreContribution = req.weight;
+      weightedComplianceNumerator += (req.weight * 100);
+    } else if (resultCategory === 'Partially Matched' && evaluation.evidenceMatchPercentage) {
       scoreContribution = Math.round((req.weight * evaluation.evidenceMatchPercentage) / 100);
       weightedComplianceNumerator += (req.weight * evaluation.evidenceMatchPercentage);
     }
 
-    if (evaluation.isUnverified) {
-      unverifiedCount++;
-      unverifiedWeightSum += req.weight;
-      needsReview.push(req.name);
-    } else if (evaluation.evidenceMatchPercentage !== null && evaluation.evidenceMatchPercentage >= 90) {
-      compliantRequirements.push(req.name);
-    } else if (evaluation.evidenceMatchPercentage !== null && evaluation.evidenceMatchPercentage > 0) {
-      needsReview.push(req.name);
-    } else {
-      nonCompliantRequirements.push(req.name);
-    }
-
     // 6. Mandatory disqualification rule
-    // Evidence match percentage does not establish legal eligibility.
-    // Mandatory disqualifying requirements retain separate pass/fail status.
     let isMandatoryDisqualification = false;
     let eligibilityStatus: 'Eligible' | 'Disqualified' | 'Under Review' = 'Eligible';
 
     if (req.mandatory) {
-      if (evaluation.isMismatch || evaluation.isExpired || evaluation.evidenceMatchPercentage === 0) {
+      if (resultCategory === 'Non-Compliant') {
         hasCriticalFailure = true;
         isMandatoryDisqualification = true;
         eligibilityStatus = 'Disqualified';
         disqualifyingReasons.push(`Mandatory Clause Failure: ${req.name} (${evaluation.remarks})`);
         keyRiskFactors.push(`Critical Mandatory Failure: ${req.name} - ${evaluation.remarks}`);
-        recommendations.push(`Furnish rectified and conforming official certificate for mandatory ${req.name}.`);
-      } else if (evaluation.isUnverified) {
+        recommendations.push(`Furnish rectified official certificate for mandatory ${req.name}.`);
+      } else if (resultCategory === 'Missing Evidence') {
+        hasCriticalFailure = true;
+        isMandatoryDisqualification = true;
+        eligibilityStatus = 'Disqualified';
+        disqualifyingReasons.push(`Mandatory Document Missing: ${req.name}`);
+        keyRiskFactors.push(`Critical Missing Mandatory Document: ${req.name}`);
+        recommendations.push(`Upload missing mandatory document: ${req.name}.`);
+      } else if (resultCategory === 'Partially Matched') {
+        eligibilityStatus = 'Under Review';
+        keyRiskFactors.push(`Mandatory Requirement Shortfall: ${req.name} meets only ${evaluation.evidenceMatchPercentage}%.`);
+        recommendations.push(`Furnish additional credentials to meet 100% threshold for mandatory ${req.name}.`);
+      } else if (resultCategory === 'Needs Manual Review') {
         eligibilityStatus = 'Under Review';
         keyRiskFactors.push(`Unverified Mandatory Requirement: ${req.name} requires physical officer inspection.`);
-        recommendations.push(`Upload missing mandatory document: ${req.name}.`);
+        recommendations.push(`Inspect physical copies for mandatory ${req.name}.`);
       }
     }
 
-    // 7. Map to legacy VerificationStatus for backwards compatibility
+    // 7. Dynamic criterion risk level
+    const criterionRisk = getCriterionRiskLevel(
+      evaluation.evidenceMatchPercentage,
+      resultCategory === 'Needs Manual Review' || resultCategory === 'Missing Evidence',
+      customThresholds
+    );
+
+    // 8. Backwards-compatible legacy status mapping
     let legacyStatus: VerificationStatus = 'Missing';
-    if (evaluation.verificationStatus === 'Verified') {
+    if (resultCategory === 'Matched') {
       legacyStatus = 'Compliant';
-    } else if (evaluation.verificationStatus === 'Partially Matched') {
+    } else if (resultCategory === 'Partially Matched') {
       legacyStatus = 'Partially Matched';
     } else if (evaluation.isExpired) {
       legacyStatus = 'Expired';
     } else if (evaluation.isMismatch) {
       legacyStatus = 'Mismatch Detected';
-    } else if (evaluation.isUnverified) {
-      legacyStatus = 'Unverified';
+    } else if (resultCategory === 'Needs Manual Review') {
+      legacyStatus = 'Needs Review';
     } else {
       legacyStatus = 'Non-Compliant';
     }
 
-    // Official registry verification state
-    const isAiCompliant = evaluation.verificationStatus === 'Verified' && !evaluation.isMismatch;
+    const isAiCompliant = resultCategory === 'Matched';
     const officialVerificationStatus: 'Verified' | 'Unverified' | 'Pending Verification' = isAiCompliant
       ? 'Pending Verification'
       : 'Unverified';
@@ -1660,9 +1857,10 @@ export function compareBidderAgainstTender(
       remarks: evaluation.remarks,
       scoreAwarded: scoreContribution,
       weight: req.weight,
-      pageReference,
-      sourceDocument: primaryDocName,
-      extractedValue: evaluation.verifiedValue,
+      pageReference: evidenceLoc.pageReference,
+      sourceDocument: evidenceLoc.sourceDocument,
+      sourcePage: evidenceLoc.sourcePage,
+      extractedValue: evaluation.verifiedValue || (evidenceLoc.isScannedOrUnreadable ? 'Unreadable Scanned Text' : 'Not Identified'),
       isAuthenticityVerified: false,
       officialVerificationStatus,
       officialVerificationSource,
@@ -1673,63 +1871,69 @@ export function compareBidderAgainstTender(
       calculationFormula: evaluation.calculationFormula,
       reasoning: evaluation.reasoning,
       verificationStatus: evaluation.verificationStatus,
+      resultCategory,
+      matchingResultExplanation,
       isMandatoryDisqualification,
       eligibilityStatus,
       aiConfidence: evaluation.aiConfidence,
       isAmbiguousOrConflicting: evaluation.isAmbiguousOrConflicting,
-      manualReviewFlag: evaluation.isAmbiguousOrConflicting || evaluation.isUnverified,
+      manualReviewFlag: evaluation.isAmbiguousOrConflicting || resultCategory === 'Needs Manual Review',
       clauseExcerpt: req.tenderClauseExcerpt,
     });
   }
 
-  // 8. Dynamic Overall Compliance % Formula:
-  // Overall Compliance % = Σ(Requirement Weight × Evidence Match %) ÷ Σ(Requirement Weights)
+  // 9. Overall Compliance % Formula:
+  // Formula: Σ(Requirement Weight × Evidence Match %) ÷ Σ(Requirement Weights)
   const rawCompliancePct = totalWeightDenominator > 0
     ? (weightedComplianceNumerator / totalWeightDenominator)
     : 0;
 
-  const overallCompliancePercentage = Math.max(0, Math.min(100, Math.round(rawCompliancePct)));
-  const potentialCompliancePercentage = Math.min(100, Math.round(overallCompliancePercentage + unverifiedWeightSum));
+  let overallCompliancePercentage = Math.max(0, Math.min(100, Math.round(rawCompliancePct)));
 
-  // Compliance score for legacy fields
+  // CRITICAL RULE: Never report 100% compliance when requirements remain unsatisfied or unverified!
+  if (matchedCount < requirements.length && overallCompliancePercentage >= 100) {
+    overallCompliancePercentage = 99;
+  }
+
+  const potentialCompliancePercentage = Math.min(100, Math.round(overallCompliancePercentage + unverifiedWeightSum));
   const complianceScore = overallCompliancePercentage;
   const compliancePercentage = overallCompliancePercentage;
   const riskScore = 100 - complianceScore;
 
-  // 9. Overall Risk Level
+  // 10. Overall Risk Level
   const riskLevel = calculateRiskLevel(complianceScore, hasCriticalFailure, customThresholds);
 
-  // 10. Mandatory pass/fail status
+  // 11. Mandatory pass/fail status
   const mandatoryPassFailStatus: 'Passed' | 'Disqualified' | 'Review Required' = hasCriticalFailure
     ? 'Disqualified'
-    : unverifiedCount > 0
+    : (unverifiedCount > 0 || needsManualReviewCount > 0)
     ? 'Review Required'
     : 'Passed';
 
-  // 11. Average AI Confidence Score (OCR/extraction clarity distinct from compliance)
+  // 12. Average AI Confidence Score
   const totalConfidence = comparisonResults.reduce((acc, c) => acc + (c.aiConfidence || 90), 0);
   const aiConfidenceScore = Math.round(totalConfidence / (comparisonResults.length || 1));
 
-  // 12. Unverified impact disclosure
-  const unverifiedImpactDisclosure = unverifiedCount > 0
-    ? `${unverifiedCount} tender requirement${unverifiedCount === 1 ? '' : 's'} (${unverifiedWeightSum}% total weight) are classified as Unverified due to missing or unreadable documents. Unverified items do not count toward compliance (0% earned), but are not treated as confirmed 0% non-compliance. Current verified compliance is ${overallCompliancePercentage}%, with a potential score of up to ${potentialCompliancePercentage}% if validated during officer review.`
-    : 'All applicable tender requirements have verified or confirmed substantive evidence. No unverified criteria remain.';
+  // 13. Unverified impact disclosure
+  const unverifiedImpactDisclosure = (unverifiedCount > 0 || missingEvidenceCount > 0)
+    ? `${missingEvidenceCount + needsManualReviewCount} tender requirements (${unverifiedWeightSum}% total weight) are classified as Missing Evidence or Needs Manual Review. Unverified items do not count toward compliance (0% earned). Current verified compliance is ${overallCompliancePercentage}%, with a potential score of up to ${potentialCompliancePercentage}% if validated during officer review.`
+    : 'All applicable tender requirements have verified substantive evidence. No unverified criteria remain.';
 
-  // 13. AI Executive Summary (Ensures overall compliance never hides a critical failure)
+  // 14. AI Executive Summary (consistent with scores and findings)
   let aiSummary = '';
   if (hasCriticalFailure) {
-    aiSummary = `LEGAL ELIGIBILITY NOTICE: DISQUALIFIED. Although the bidder achieved a measurable compliance score of ${overallCompliancePercentage}%, one or more mandatory tender requirements (${disqualifyingReasons.map((r) => r.replace('Mandatory Clause Failure: ', '')).slice(0, 3).join(', ')}) failed or were omitted. Under public procurement guidelines, overall compliance does not override mandatory statutory or technical disqualifications. Rejection or formal clarification recommended.`;
+    aiSummary = `LEGAL ELIGIBILITY NOTICE: DISQUALIFIED. Although the bidder achieved a compliance score of ${overallCompliancePercentage}%, mandatory tender requirements (${disqualifyingReasons.map((r) => r.replace(/Mandatory (?:Clause Failure|Document Missing): /, '')).slice(0, 3).join(', ')}) failed or were omitted. Under public procurement guidelines, overall compliance does not override mandatory statutory or technical disqualifications. Formal disqualification or clarification recommended.`;
   } else if (riskLevel === 'Low Risk' || riskLevel === 'LOW') {
-    aiSummary = `Comparative evaluation of bidder "${bidderName}" against tender "${tender.title}" completed with high compliance (${overallCompliancePercentage}%, LOW RISK, Extraction Quality: ${aiConfidenceScore}%). The bidder satisfies ${compliantRequirements.length} of ${requirements.length} tender requirements in full, with verified proof across core statutory registrations, financial thresholds, and technical criteria. Technical and commercial qualification recommended.`;
+    aiSummary = `Comparative evaluation of bidder "${bidderName}" against tender "${tender.title}" completed with high compliance (${overallCompliancePercentage}%, LOW RISK, Extraction Quality: ${aiConfidenceScore}%). The bidder satisfies ${matchedCount} of ${requirements.length} tender requirements in full (${partiallyMatchedCount} partial, ${missingEvidenceCount} missing, ${needsManualReviewCount} review needed). Technical and commercial qualification recommended.`;
   } else if (riskLevel === 'Medium Risk' || riskLevel === 'MEDIUM') {
-    aiSummary = `Comparative evaluation of bidder "${bidderName}" against tender "${tender.title}" reflects moderate compliance (${overallCompliancePercentage}%, MEDIUM RISK, Risk Score: ${riskScore}/100). The submission complies with ${compliantRequirements.length} requirements in full, while ${needsReview.length} items show partial matches or require officer review. Pre-award clarification advised on partial submittals.`;
+    aiSummary = `Comparative evaluation of bidder "${bidderName}" against tender "${tender.title}" reflects moderate compliance (${overallCompliancePercentage}%, MEDIUM RISK, Risk Score: ${riskScore}/100). The submission complies with ${matchedCount} requirements in full, while ${partiallyMatchedCount} items show partial matches and ${needsManualReviewCount + missingEvidenceCount} require officer review. Pre-award clarification advised on partial submittals.`;
   } else {
-    aiSummary = `Comparative audit of bidder "${bidderName}" against tender "${tender.title}" reflects substantial deficiencies (${overallCompliancePercentage}%, ${riskLevel.toUpperCase()}, Risk Score: ${riskScore}/100). The submission fell significantly short on ${nonCompliantRequirements.length + needsReview.length} requirement thresholds. Proceeding with this submittal poses significant delivery or contractual risk.`;
+    aiSummary = `Comparative audit of bidder "${bidderName}" against tender "${tender.title}" reflects substantial deficiencies (${overallCompliancePercentage}%, ${riskLevel.toUpperCase()}, Risk Score: ${riskScore}/100). The submission satisfied only ${matchedCount} of ${requirements.length} requirements (${nonCompliantCount} failed, ${missingEvidenceCount} missing). Proceeding with this submittal poses significant delivery or contractual risk.`;
   }
 
   const authenticityStatement = `Official Verification Status Notice: All findings are derived from AI document analysis, value extraction, and OCR pattern recognition (AI Confidence: ${aiConfidenceScore}%). Direct third-party verification against official government databases (e.g. GST Portal, MCA RoC, Income Tax Portal) remains Pending Verification / Unverified until external registry APIs or procurement officer physical sign-offs are completed.`;
 
-  const scoringMethodology = `Evidence-Based Dynamic Weighted Scoring: Overall Compliance % = Σ(Requirement Weight × Evidence Match %) ÷ Σ(Requirement Weights). Thresholds: Low Risk (90–100%), Medium Risk (70–89%), High Risk (40–69%), Critical Risk (1–39%), Non-Compliant (0%). Mandatory requirements retain separate pass/fail disqualification status.`;
+  const scoringMethodology = `Evidence-Based Dynamic Weighted Scoring: Overall Compliance % = Σ(Requirement Weight × Evidence Match %) ÷ Σ(Requirement Weights). Thresholds: Low Risk (90–100%), Medium Risk (70–89%), High Risk (40–69%), Critical Risk (1–39%), Non-Compliant (0%). Partial credit is only awarded when justified by deterministic ratio. Mandatory requirements retain separate pass/fail disqualification status.`;
 
   const id = 'vfr_' + Date.now() + '_' + Math.random().toString(36).substring(2, 8);
 
@@ -1753,6 +1957,11 @@ export function compareBidderAgainstTender(
     mandatoryPassFailStatus,
     disqualifyingReasons,
     totalRequirements: requirements.length,
+    matchedCount,
+    partiallyMatchedCount,
+    nonCompliantCount,
+    missingEvidenceCount,
+    needsManualReviewCount,
     compliantRequirements,
     nonCompliantRequirements,
     missingRequirements,

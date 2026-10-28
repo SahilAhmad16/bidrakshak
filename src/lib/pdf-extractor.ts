@@ -1,9 +1,33 @@
 import zlib from 'zlib';
+import { createRequire } from 'module';
+
+const customRequire = typeof require === 'function' ? require : createRequire(import.meta.url);
+
+export interface PageContent {
+  pageNumber: number;
+  text: string;
+  hasTables?: boolean;
+}
+
+export interface ExtractedTable {
+  pageNumber: number;
+  rows: string[][];
+}
+
+export interface ExtractedPdfResult {
+  text: string;
+  pages: PageContent[];
+  pageCount: number;
+  isScanned: boolean;
+  hasUnreadableText: boolean;
+  tables: ExtractedTable[];
+}
 
 /**
  * Clean and normalize extracted text from PDF documents
  */
-function cleanExtractedText(text: string): string {
+export function cleanExtractedText(text: string): string {
+  if (!text) return '';
   return text
     .replace(/-- \d+ of \d+ --/g, '') // remove page markers
     .replace(/\\([()\\])/g, '$1') // unescape \( \) \\
@@ -108,53 +132,175 @@ function extractTextFromStreamContent(streamStr: string): string {
 }
 
 /**
- * Master PDF text extractor supporting:
- * 1. Native pdf-parse (both class-based and functional CJS/ESM interop)
- * 2. In-depth binary stream extraction (FlateDecode compressed + plain text streams)
- * 3. Hexadecimal and literal text decoding inside TJ / Tj operators
- * 4. PDF metadata and ASCII stream recovery fallback
+ * Format extracted table rows into human-readable tabular text for analysis
  */
-export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
-  if (!buffer || buffer.length === 0) return '';
+function formatTablesToText(tables: ExtractedTable[]): string {
+  if (!tables || tables.length === 0) return '';
+  const lines: string[] = [];
+  for (const t of tables) {
+    lines.push(`--- Table (Page ${t.pageNumber}) ---`);
+    for (const row of t.rows) {
+      lines.push(row.map((cell) => cell.replace(/\s+/g, ' ').trim()).join(' | '));
+    }
+    lines.push('');
+  }
+  return lines.join('\n');
+}
 
-  // Tier 1: Try pdf-parse (handles standard and modern PDF structures)
+/**
+ * Master PDF extractor providing page-aware structured content, tables, and OCR/scanned detection.
+ */
+export async function extractStructuredPdf(buffer: Buffer): Promise<ExtractedPdfResult> {
+  if (!buffer || buffer.length === 0) {
+    return {
+      text: '',
+      pages: [],
+      pageCount: 0,
+      isScanned: false,
+      hasUnreadableText: true,
+      tables: [],
+    };
+  }
+
+  // Quick check for scanned image indicators in PDF binary
+  const rawString = buffer.toString('latin1', 0, Math.min(buffer.length, 300000));
+  const hasImages = /\/Subtype\s*\/Image|\/XObject/i.test(rawString);
+
+  // Tier 1: Try pdf-parse with full page breakdown and table extraction
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const pdfParseModule = require('pdf-parse');
+    const pdfParseModule = customRequire('pdf-parse');
     const ParserClass = pdfParseModule.PDFParse || pdfParseModule.default?.PDFParse;
 
     if (typeof ParserClass === 'function') {
       const parser = new ParserClass({ data: buffer, verbosity: 0 });
-      const result = await parser.getText();
-      if (typeof parser.destroy === 'function') {
-        await parser.destroy();
+      let result: any = null;
+      try {
+        result = await parser.getText();
+      } catch (textErr) {
+        console.warn('[PDF Extractor] parser.getText() failed, checking fallback:', textErr);
       }
-      if (result && typeof result.text === 'string' && result.text.trim().length > 20) {
-        return cleanExtractedText(result.text);
+
+      // Try table extraction
+      const extractedTables: ExtractedTable[] = [];
+      try {
+        const tableResult = await parser.getTable();
+        if (tableResult && Array.isArray(tableResult.pages)) {
+          for (const p of tableResult.pages) {
+            if (p.tables && Array.isArray(p.tables)) {
+              for (const tbl of p.tables) {
+                if (Array.isArray(tbl) && tbl.length > 0) {
+                  extractedTables.push({
+                    pageNumber: p.num || 1,
+                    rows: tbl,
+                  });
+                }
+              }
+            }
+          }
+        }
+      } catch {
+        // Table extraction is non-blocking
+      }
+
+      if (typeof parser.destroy === 'function') {
+        try {
+          await parser.destroy();
+        } catch {
+          // ignore
+        }
+      }
+
+      if (result) {
+        const pageCount = result.total || (result.pages ? result.pages.length : 1);
+        const parsedPages: PageContent[] = [];
+
+        if (Array.isArray(result.pages) && result.pages.length > 0) {
+          for (const p of result.pages) {
+            const pageNum = typeof p.num === 'number' ? p.num : parsedPages.length + 1;
+            const cleaned = cleanExtractedText(p.text || '');
+            parsedPages.push({
+              pageNumber: pageNum,
+              text: cleaned,
+              hasTables: extractedTables.some((t) => t.pageNumber === pageNum),
+            });
+          }
+        }
+
+        const fullText = cleanExtractedText(result.text || parsedPages.map((p) => p.text).join('\n\n'));
+        const tableText = formatTablesToText(extractedTables);
+        const combinedText = tableText ? `${fullText}\n\n${tableText}`.trim() : fullText;
+
+        const isScanned = combinedText.length < 30 && pageCount > 0 && hasImages;
+        const hasUnreadableText = combinedText.length < 30;
+
+        if (combinedText.length > 20) {
+          return {
+            text: combinedText,
+            pages: parsedPages.length > 0 ? parsedPages : [{ pageNumber: 1, text: combinedText }],
+            pageCount: Math.max(1, pageCount),
+            isScanned: false,
+            hasUnreadableText: false,
+            tables: extractedTables,
+          };
+        } else if (pageCount > 0) {
+          // Document has pages but text is unreadable or scanned
+          return {
+            text: '',
+            pages: parsedPages,
+            pageCount,
+            isScanned: true,
+            hasUnreadableText: true,
+            tables: [],
+          };
+        }
       }
     }
 
+    // Functional pdf-parse fallback
     const parseFn = typeof pdfParseModule === 'function' ? pdfParseModule : pdfParseModule.default;
     if (typeof parseFn === 'function') {
       const result = await parseFn(buffer);
       if (result && typeof result.text === 'string' && result.text.trim().length > 20) {
-        return cleanExtractedText(result.text);
+        const cleaned = cleanExtractedText(result.text);
+        const numPages = result.numpages || 1;
+        // Split by standard page boundaries if available
+        const rawPages = cleaned.split(/\f|\n(?=Page\s+\d+)/i);
+        const pages: PageContent[] = rawPages.map((pt, idx) => ({
+          pageNumber: idx + 1,
+          text: pt.trim(),
+        }));
+
+        return {
+          text: cleaned,
+          pages: pages.length > 0 ? pages : [{ pageNumber: 1, text: cleaned }],
+          pageCount: numPages,
+          isScanned: false,
+          hasUnreadableText: false,
+          tables: [],
+        };
       }
     }
   } catch (err) {
-    console.warn('[PDF Extractor] pdf-parse skipped/errored, falling back to deep stream parser:', (err as any)?.message || err);
+    console.warn('[PDF Extractor] Tier 1 parse notice:', (err as any)?.message || err);
   }
 
   // Tier 2: Deep Binary Stream Scanner (finds all uncompressed and Flate-compressed streams)
   try {
     let accumulatedText = '';
+    const pageTexts: string[] = [];
+    let currentPageText = '';
     let offset = 0;
+    let pageCountEstimate = 0;
+
+    // Count pages in PDF structure
+    const pageMatches = rawString.match(/\/Type\s*\/Page\b/g);
+    pageCountEstimate = pageMatches ? pageMatches.length : 1;
 
     while (offset < buffer.length) {
       const streamIdx = buffer.indexOf('stream', offset);
       if (streamIdx === -1) break;
 
-      // Move past 'stream' keyword and newline (\r\n or \n)
       let dataStart = streamIdx + 6;
       if (buffer[dataStart] === 0x0d && buffer[dataStart + 1] === 0x0a) {
         dataStart += 2;
@@ -162,7 +308,6 @@ export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
         dataStart += 1;
       }
 
-      // Find closing 'endstream'
       const endstreamIdx = buffer.indexOf('endstream', dataStart);
       if (endstreamIdx === -1) break;
 
@@ -175,8 +320,6 @@ export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
 
       if (dataEnd > dataStart) {
         const streamChunk = buffer.subarray(dataStart, dataEnd);
-
-        // Try zlib inflate if compressed
         let decompressedStr = '';
         try {
           decompressedStr = zlib.inflateSync(streamChunk).toString('latin1');
@@ -184,7 +327,6 @@ export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
           try {
             decompressedStr = zlib.inflateRawSync(streamChunk).toString('latin1');
           } catch {
-            // Stream was uncompressed plain text
             decompressedStr = streamChunk.toString('latin1');
           }
         }
@@ -193,6 +335,11 @@ export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
           const streamText = extractTextFromStreamContent(decompressedStr);
           if (streamText) {
             accumulatedText += streamText + '\n';
+            currentPageText += streamText + '\n';
+            if (currentPageText.length > 800) {
+              pageTexts.push(cleanExtractedText(currentPageText));
+              currentPageText = '';
+            }
           }
         }
       }
@@ -200,14 +347,31 @@ export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
       offset = endstreamIdx + 9;
     }
 
+    if (currentPageText.trim()) {
+      pageTexts.push(cleanExtractedText(currentPageText));
+    }
+
     if (accumulatedText && accumulatedText.trim().length > 20) {
-      return cleanExtractedText(accumulatedText);
+      const cleaned = cleanExtractedText(accumulatedText);
+      const pages: PageContent[] =
+        pageTexts.length > 0
+          ? pageTexts.map((pt, idx) => ({ pageNumber: idx + 1, text: pt }))
+          : [{ pageNumber: 1, text: cleaned }];
+
+      return {
+        text: cleaned,
+        pages,
+        pageCount: Math.max(pages.length, pageCountEstimate),
+        isScanned: false,
+        hasUnreadableText: false,
+        tables: [],
+      };
     }
   } catch (streamErr) {
-    console.warn('[PDF Extractor] Deep stream scan notice:', (streamErr as any)?.message || streamErr);
+    console.warn('[PDF Extractor] Stream scan notice:', (streamErr as any)?.message || streamErr);
   }
 
-  // Tier 3: Heuristic Printable Character Scan (for partially corrupt or raw object PDFs)
+  // Tier 3: Heuristic Printable Character Scan
   try {
     const raw = buffer.toString('latin1');
     const directStrings = raw.matchAll(/\(([^()]{4,})\)/g);
@@ -218,11 +382,35 @@ export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
       }
     }
     if (rawText.trim().length > 30) {
-      return cleanExtractedText(rawText);
+      const cleaned = cleanExtractedText(rawText);
+      return {
+        text: cleaned,
+        pages: [{ pageNumber: 1, text: cleaned }],
+        pageCount: 1,
+        isScanned: false,
+        hasUnreadableText: false,
+        tables: [],
+      };
     }
   } catch {
-    // Ignore fallback failure
+    // ignore
   }
 
-  return '';
+  // If we reach here, text could not be extracted (scanned/image PDF or corrupted)
+  return {
+    text: '',
+    pages: [],
+    pageCount: 1,
+    isScanned: hasImages,
+    hasUnreadableText: true,
+    tables: [],
+  };
+}
+
+/**
+ * Backwards-compatible flat string extractor
+ */
+export async function extractTextFromPdf(buffer: Buffer): Promise<string> {
+  const result = await extractStructuredPdf(buffer);
+  return result.text;
 }

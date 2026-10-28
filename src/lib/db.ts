@@ -95,6 +95,7 @@ interface StoredTender {
   userId: string;
   status: TenderStatus;
   requirements: TenderRequirement[];
+  bidders?: Array<{ id?: string; _id?: string }>;
   documents?: DocumentItem[];
   description?: string;
   category?: string;
@@ -380,10 +381,10 @@ export const dbStore = {
       data.requirements && data.requirements.length > 0
         ? data.requirements
         : extractTenderRequirements(data.extractedText, {
-            title: data.title,
-            organization: data.organization,
-            tenderReference: data.tenderReference,
-          });
+          title: data.title,
+          organization: data.organization,
+          tenderReference: data.tenderReference,
+        });
 
     const tenderRef = data.tenderReference?.trim() || `TND-${Date.now().toString().slice(-6)}`;
     const status: TenderStatus = data.status || 'Draft';
@@ -754,10 +755,12 @@ export const dbStore = {
     };
   },
 
-  async deleteTender(id: string, userId: string): Promise<boolean> {
+  async deleteTender(id: string, userId: string, userRole?: string): Promise<boolean> {
     const isConnected = await connectToDatabase();
+    const canDeleteAny = userRole === 'officer' || userRole === 'admin';
     if (isConnected) {
-      const tender = await Tender.findOne({ _id: id, userId });
+      const query = canDeleteAny ? { _id: id } : { _id: id, userId };
+      const tender = await Tender.findOne(query);
       if (!tender) return false;
       await Tender.findByIdAndDelete(id);
       await Verification.deleteMany({ tenderId: id });
@@ -766,7 +769,9 @@ export const dbStore = {
     }
 
     const store = ensureDataFile();
-    const tenderIndex = store.tenders.findIndex((t) => (t.id === id || t._id === id) && t.userId === userId);
+    const tenderIndex = store.tenders.findIndex(
+      (t) => (t.id === id || t._id === id) && (canDeleteAny || t.userId === userId || !t.userId)
+    );
     if (tenderIndex === -1) return false;
 
     store.tenders.splice(tenderIndex, 1);
@@ -956,6 +961,49 @@ export const dbStore = {
     };
     writeDataFile(store);
     return this.findApplicationById(id);
+  },
+
+  async deleteApplication(id: string, userId: string, userRole?: string): Promise<boolean> {
+    const isConnected = await connectToDatabase();
+    const canDeleteAny = userRole === 'officer' || userRole === 'admin';
+    if (isConnected) {
+      const app = await Application.findById(id);
+      if (!app) return false;
+      if (!canDeleteAny && app.bidderId !== userId) {
+        const tender = await Tender.findById(app.tenderId);
+        if (!tender || tender.userId !== userId) {
+          return false;
+        }
+      }
+      await Application.findByIdAndDelete(id);
+      await Verification.deleteMany({ applicationId: id });
+      return true;
+    }
+
+    const store = ensureDataFile();
+    if (!store.applications) return false;
+    const appIndex = store.applications.findIndex((a) => a.id === id || a._id === id);
+    if (appIndex === -1) return false;
+
+    const app = store.applications[appIndex];
+    if (!canDeleteAny && app.bidderId !== userId) {
+      const tender = store.tenders.find((t) => t.id === app.tenderId || t._id === app.tenderId);
+      if (!tender || (tender.userId !== userId && tender.userId)) {
+        return false;
+      }
+    }
+
+    store.applications.splice(appIndex, 1);
+    if (store.verifications) {
+      store.verifications = store.verifications.filter((v) => v.applicationId !== id);
+    }
+    for (const tender of store.tenders) {
+      if (tender.bidders) {
+        tender.bidders = tender.bidders.filter((b: any) => b.id !== id && b._id !== id && b.id !== app.bidderId);
+      }
+    }
+    writeDataFile(store);
+    return true;
   },
 
   async findApplicationById(id: string): Promise<TenderApplication | null> {

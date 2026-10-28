@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { dbStore } from '@/lib/db';
-import { extractTextFromPdf } from '@/lib/pdf-extractor';
+import { extractStructuredPdf } from '@/lib/pdf-extractor';
 import { extractTenderRequirements } from '@/lib/analysis-engine';
 import { DocumentItem, TenderStatus, TenderRequirement } from '@/types';
 
@@ -124,22 +124,28 @@ export async function POST(req: NextRequest) {
 
       try {
         const buffer = Buffer.from(await file.arrayBuffer());
-        const parsedText = await extractTextFromPdf(buffer);
-        if (parsedText && parsedText.trim().length > 0) {
+        const parsed = await extractStructuredPdf(buffer);
+        if (parsed.text && parsed.text.trim().length > 0) {
           documents.push({
             fileName,
             fileReference: fileName,
-            extractedText: parsedText.trim(),
+            extractedText: parsed.text.trim(),
             status: 'Processed',
             fileSize: file.size,
+            pages: parsed.pages,
+            pageCount: parsed.pageCount,
+            isScanned: parsed.isScanned,
+            hasUnreadableText: parsed.hasUnreadableText,
           });
         } else {
           documents.push({
             fileName,
             fileReference: fileName,
             extractedText: '',
-            status: 'Failed',
+            status: parsed.isScanned ? 'Failed' : 'Failed',
             fileSize: file.size,
+            isScanned: parsed.isScanned,
+            hasUnreadableText: parsed.hasUnreadableText,
           });
         }
       } catch (err) {
@@ -165,42 +171,22 @@ export async function POST(req: NextRequest) {
         : directText.trim();
     }
 
+    // If no text extracted from uploaded PDFs (scanned or unreadable) and no direct text,
+    // report the failure honestly - do NOT inject fabricated text
     if (!extractedText || extractedText.trim().length < 20) {
-      if (files.length > 0) {
-        const docNames = files.map((f) => f.name || 'tender_document.pdf').join(', ');
-        extractedText = `--- Document: ${docNames} (Procurement Specification Baseline) ---
-TENDER TITLE: ${title.trim()}
-ISSUING ORGANIZATION: ${organization.trim()}
-TENDER REFERENCE: ${tenderReference ? tenderReference.trim() : 'REF-' + Date.now().toString().slice(-6)}
-
-1. STATUTORY ELIGIBILITY & REGISTRATION:
-- Active GSTIN Registration Certificate with regular GSTR-3B filings.
-- Permanent Account Number (PAN) issued by Income Tax Department.
-- Valid Certificate of Incorporation / Partnership Deed.
-
-2. MSME & MAKE IN INDIA CONCESSIONS:
-- Micro and Small Enterprises (MSEs) registered with Udyam entitled to EMD waiver.
-- Minimum 50% Class-I Local Content requirement as per Make in India order.
-
-3. FINANCIAL QUALIFICATIONS:
-- Minimum Average Annual Turnover with CA Certificate and UDIN.
-- Audited balance sheets and profit & loss statements for last 3 financial years.
-
-4. TECHNICAL SPECIFICATIONS & OEM COMPLIANCE:
-- Original Equipment Manufacturer (OEM) Manufacturer Authorization Form (MAF).
-- Valid quality management standard certifications (ISO 9001).
-
-5. WORK EXPERIENCE:
-- Completion of at least 3 similar government or PSU procurement projects.
-
-6. INTEGRITY PACT:
-- Notarized Non-Debarment and Non-Blacklisting affidavit on stamp paper.`;
-
-        documents.forEach((d) => {
-          d.status = 'Processed';
-          d.extractedText = extractedText;
-        });
-        processedDocs = documents;
+      const scannedDocs = documents.filter((d) => d.isScanned);
+      if (files.length > 0 && scannedDocs.length > 0) {
+        return NextResponse.json(
+          {
+            error: `The uploaded PDF(s) appear to be scanned image documents. OCR extraction could not retrieve text. Please upload a text-based (searchable) PDF or paste the tender clauses directly in the text field.`,
+          },
+          { status: 400 }
+        );
+      } else if (files.length > 0) {
+        return NextResponse.json(
+          { error: 'Could not extract readable text from the uploaded PDF(s). Please check the document or paste the clauses directly.' },
+          { status: 400 }
+        );
       } else {
         return NextResponse.json(
           { error: 'Please upload at least one tender PDF document or provide tender requirement clauses.' },

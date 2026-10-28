@@ -83,7 +83,7 @@ export async function DELETE(
     }
 
     const { id } = await context.params;
-    const deleted = await dbStore.deleteTender(id, user.id);
+    const deleted = await dbStore.deleteTender(id, user.id, user.role);
 
     if (!deleted) {
       return NextResponse.json({ error: 'Tender could not be deleted or was not found.' }, { status: 404 });

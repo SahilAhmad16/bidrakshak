@@ -343,7 +343,7 @@ export function AIChatAssistant() {
                 BidRakshak AI
                 <Sparkles className="w-3 h-3 text-cyan-300 animate-pulse" />
               </span>
-              <span className="text-[10px] text-cyan-200/90 font-medium">Copilot • SIH 2026</span>
+              <span className="text-[10px] text-cyan-200/90 font-medium">Copilot</span>
             </div>
 
             <span className="hidden sm:inline-flex items-center gap-1 text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 px-2 py-0.5 rounded-full font-mono font-medium">
@@ -393,7 +393,7 @@ export function AIChatAssistant() {
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                  <span>SIH 2026 Procurement Intelligence</span>
+                  <span>Procurement Intelligence</span>
                 </p>
               </div>
             </div>
@@ -596,7 +596,7 @@ export function AIChatAssistant() {
               <span>Supports English, हिन्दी & Hinglish</span>
               <span className="flex items-center gap-1 font-mono">
                 <Lock className="w-2.5 h-2.5 text-emerald-500" />
-                SIH 2026 GovTech Shield
+                GovTech Shield
               </span>
             </div>
           </div>

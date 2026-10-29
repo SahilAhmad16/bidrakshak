@@ -243,17 +243,9 @@ export async function extractStructuredPdf(buffer: Buffer): Promise<ExtractedPdf
             hasUnreadableText: false,
             tables: extractedTables,
           };
-        } else if (pageCount > 0) {
-          // Document has pages but text is unreadable or scanned
-          return {
-            text: '',
-            pages: parsedPages,
-            pageCount,
-            isScanned: true,
-            hasUnreadableText: true,
-            tables: [],
-          };
         }
+        // If Tier 1 returned too little text, do not abort early:
+        // continue to Tier 2 (stream decompression) and Tier 3 (character scan)
       }
     }
 

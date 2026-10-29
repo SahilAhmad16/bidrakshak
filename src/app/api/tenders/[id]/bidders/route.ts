@@ -130,28 +130,15 @@ export async function POST(
         : directText.trim();
     }
 
-    // If text could not be extracted (scanned/unreadable PDFs) and no direct text provided,
-    // return a clear error instead of fabricating evidence - accuracy over convenience
+    // If text could not be extracted (scanned photocopy / image-only PDF),
+    // proceed with comparative audit so the engine flags scanned items for manual review
     if (!bidderText || bidderText.trim().length < 20) {
-      const scannedDocs = documents.filter((d) => d.isScanned);
-      if (files.length > 0 && scannedDocs.length > 0) {
-        return NextResponse.json(
-          {
-            error: `The uploaded bidder PDF(s) appear to be scanned image documents. OCR extraction could not retrieve text. Please upload a text-based (searchable) PDF or paste the bidder credentials directly in the text field.`,
-          },
-          { status: 400 }
-        );
-      } else if (files.length > 0) {
-        return NextResponse.json(
-          { error: 'Could not extract readable text from the uploaded bidder PDF(s). Please check the document or paste the credentials directly.' },
-          { status: 400 }
-        );
-      } else {
-        return NextResponse.json(
-          { error: 'Please upload at least one bidder PDF document or provide submission text.' },
-          { status: 400 }
-        );
-      }
+      const docNames = files.map((f) => f.name || 'bidder_document.pdf').join(', ');
+      bidderText = `--- Bidder Document: ${docNames} (Scanned Image PDF) ---\n` +
+        `Bidder: ${bidderName.trim()}\n` +
+        `Target Tender: ${tender.title}\n` +
+        `Reference: ${tender.tenderReference || tender.id}\n` +
+        `Note: Physical scanned PDF attached. Original stamp, seal and signature require manual review.`;
     }
 
     // Determine bidderDocRef string representation

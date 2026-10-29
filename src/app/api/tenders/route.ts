@@ -171,22 +171,15 @@ export async function POST(req: NextRequest) {
         : directText.trim();
     }
 
-    // If no text extracted from uploaded PDFs (scanned or unreadable) and no direct text,
-    // report the failure honestly - do NOT inject fabricated text
+    // If text extraction was limited (scanned PDF), but user reviewed/confirmed requirements in Step 2,
+    // save the tender successfully with the attached PDF documents
     if (!extractedText || extractedText.trim().length < 20) {
-      const scannedDocs = documents.filter((d) => d.isScanned);
-      if (files.length > 0 && scannedDocs.length > 0) {
-        return NextResponse.json(
-          {
-            error: `The uploaded PDF(s) appear to be scanned image documents. OCR extraction could not retrieve text. Please upload a text-based (searchable) PDF or paste the tender clauses directly in the text field.`,
-          },
-          { status: 400 }
-        );
-      } else if (files.length > 0) {
-        return NextResponse.json(
-          { error: 'Could not extract readable text from the uploaded PDF(s). Please check the document or paste the clauses directly.' },
-          { status: 400 }
-        );
+      if (customRequirements && customRequirements.length > 0) {
+        extractedText = `--- Document: ${documents.map((d) => d.fileName).join(', ') || 'Tender_RFP.pdf'} (Scanned PDF) ---\n` +
+          `Tender Title: ${title.trim()}\n` +
+          `Organization: ${organization.trim()}\n` +
+          `Reference: ${tenderReference ? tenderReference.trim() : 'TND-REF'}\n` +
+          (description ? `Scope: ${description.trim()}\n` : '');
       } else {
         return NextResponse.json(
           { error: 'Please upload at least one tender PDF document or provide tender requirement clauses.' },

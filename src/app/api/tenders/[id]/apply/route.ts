@@ -142,21 +142,20 @@ export async function POST(
         : directText.trim();
     }
 
-    // Enforce evidence requirement: do not fabricate evidence if extraction fails
-    // Missing/unreadable PDFs should be clearly flagged, not silently replaced with dummy text
+    // If text could not be extracted (e.g. scanned photocopy / image-only PDF),
+    // save the application with the attached documents and entered credentials.
+    // The analysis engine will flag scanned documents for manual officer review.
     if (!extractedText || extractedText.trim().length < 20) {
-      if (files.length > 0) {
-        // PDFs were uploaded but text couldn't be extracted (likely scanned)
-        // Store them as failed docs but still create application as Draft pending manual upload
-        const errMsg = documents.some((d) => d.isScanned)
-          ? 'The uploaded PDF(s) appear to be scanned. Could not extract text for automated matching. Please upload a searchable PDF or paste your credentials below.'
-          : 'Could not extract text from the uploaded PDF(s). Please ensure the files are valid searchable PDFs.';
-        return NextResponse.json({ error: errMsg }, { status: 400 });
-      }
-      // No files at all - allow draft without evidence
-      if (isDraft) {
-        extractedText = '';
-      }
+      const docNames = files.map((f) => f.name || 'bid_document.pdf').join(', ') || 'Bidder Submittal';
+      const parts: string[] = [`--- Bidder Document(s): ${docNames} ---`];
+      parts.push(`Bidder: ${bidderName.trim()}`);
+      if (companyPan) parts.push(`PAN: ${companyPan.trim()}`);
+      if (companyGstin) parts.push(`GSTIN: ${companyGstin.trim()}`);
+      if (companyUdyam) parts.push(`Udyam Registration: ${companyUdyam.trim()}`);
+      if (companyTurnover) parts.push(`Annual Turnover: ${companyTurnover.trim()}`);
+      if (directText.trim()) parts.push(`Statement: ${directText.trim()}`);
+      parts.push(`Note: Scanned document attached. Physical seal and signature verification required.`);
+      extractedText = parts.join('\n');
     }
 
     try {

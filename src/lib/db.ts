@@ -95,7 +95,6 @@ interface StoredTender {
   userId: string;
   status: TenderStatus;
   requirements: TenderRequirement[];
-  bidders?: Array<{ id?: string; _id?: string }>;
   documents?: DocumentItem[];
   description?: string;
   category?: string;
@@ -998,8 +997,8 @@ export const dbStore = {
       store.verifications = store.verifications.filter((v) => v.applicationId !== id);
     }
     for (const tender of store.tenders) {
-      if (tender.bidders) {
-        tender.bidders = tender.bidders.filter((b: any) => b.id !== id && b._id !== id && b.id !== app.bidderId);
+      if ((tender as any).bidders) {
+        (tender as any).bidders = (tender as any).bidders.filter((b: any) => b.id !== id && b._id !== id && b.id !== app.bidderId);
       }
     }
     writeDataFile(store);

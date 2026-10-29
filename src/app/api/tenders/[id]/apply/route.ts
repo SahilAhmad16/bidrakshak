@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSessionUser } from '@/lib/auth';
 import { dbStore } from '@/lib/db';
-import { extractTextFromPdf } from '@/lib/pdf-extractor';
+import { extractStructuredPdf } from '@/lib/pdf-extractor';
 import { DocumentItem, ApplicationStatus } from '@/types';
 
 export async function POST(
@@ -101,22 +101,30 @@ export async function POST(
 
       try {
         const buffer = Buffer.from(await file.arrayBuffer());
-        const parsed = await extractTextFromPdf(buffer);
-        if (parsed && parsed.trim().length > 0) {
+        const parsed = await extractStructuredPdf(buffer);
+        if (parsed.text && parsed.text.trim().length > 0) {
           documents.push({
             fileName,
             fileReference: fileName,
-            extractedText: parsed.trim(),
+            extractedText: parsed.text.trim(),
             status: 'Processed',
             fileSize: file.size,
+            pages: parsed.pages,
+            pageCount: parsed.pageCount,
+            isScanned: parsed.isScanned,
+            hasUnreadableText: parsed.hasUnreadableText,
           });
         } else {
           documents.push({
             fileName,
             fileReference: fileName,
             extractedText: '',
-            status: 'Failed',
+            status: parsed.isScanned ? 'Processed' : 'Failed',
             fileSize: file.size,
+            pages: parsed.pages,
+            pageCount: parsed.pageCount,
+            isScanned: parsed.isScanned,
+            hasUnreadableText: true,
           });
         }
       } catch (err) {
@@ -131,31 +139,23 @@ export async function POST(
       }
     }
 
-    // Combine extracted text
-    let processedDocs = documents.filter((d) => d.status === 'Processed' && d.extractedText);
-    const textSegments = processedDocs.map((d) => `--- Document: ${d.fileName} ---\n${d.extractedText}`);
+    // Prepend verified form credentials to extracted text so official statutory inputs are always matched
+    const credLines: string[] = [`--- Bidder Profile & Registered Credentials ---`];
+    credLines.push(`BIDDER / COMPANY: ${bidderName.trim()}`);
+    if (companyPan) credLines.push(`PAN: ${companyPan.trim().toUpperCase()}`);
+    if (companyGstin) credLines.push(`GSTIN: ${companyGstin.trim().toUpperCase()}`);
+    if (companyUdyam) credLines.push(`UDYAM / MSME REGISTRATION: ${companyUdyam.trim().toUpperCase()}`);
+    if (companyTurnover) credLines.push(`ANNUAL FINANCIAL TURNOVER: ${companyTurnover.trim()}`);
+    if (directText.trim()) credLines.push(`STATEMENT: ${directText.trim()}`);
 
-    let extractedText = textSegments.join('\n\n');
-    if (directText.trim()) {
-      extractedText = extractedText
-        ? `${extractedText}\n\n--- Direct Entry Evidence ---\n${directText.trim()}`
-        : directText.trim();
-    }
+    const processedDocs = documents.filter((d) => d.status === 'Processed' && d.extractedText);
+    const docSegments = processedDocs.map((d) => `--- Document: ${d.fileName} ---\n${d.extractedText}`);
 
-    // If text could not be extracted (e.g. scanned photocopy / image-only PDF),
-    // save the application with the attached documents and entered credentials.
-    // The analysis engine will flag scanned documents for manual officer review.
-    if (!extractedText || extractedText.trim().length < 20) {
-      const docNames = files.map((f) => f.name || 'bid_document.pdf').join(', ') || 'Bidder Submittal';
-      const parts: string[] = [`--- Bidder Document(s): ${docNames} ---`];
-      parts.push(`Bidder: ${bidderName.trim()}`);
-      if (companyPan) parts.push(`PAN: ${companyPan.trim()}`);
-      if (companyGstin) parts.push(`GSTIN: ${companyGstin.trim()}`);
-      if (companyUdyam) parts.push(`Udyam Registration: ${companyUdyam.trim()}`);
-      if (companyTurnover) parts.push(`Annual Turnover: ${companyTurnover.trim()}`);
-      if (directText.trim()) parts.push(`Statement: ${directText.trim()}`);
-      parts.push(`Note: Scanned document attached. Physical seal and signature verification required.`);
-      extractedText = parts.join('\n');
+    let extractedText = credLines.join('\n');
+    if (docSegments.length > 0) {
+      extractedText = `${extractedText}\n\n${docSegments.join('\n\n')}`;
+    } else if (documents.some((d) => d.isScanned)) {
+      extractedText = `${extractedText}\n\nNote: Scanned photocopy documents attached. Original physical seals/signatures require manual inspection.`;
     }
 
     try {

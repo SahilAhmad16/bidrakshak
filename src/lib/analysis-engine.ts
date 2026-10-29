@@ -1492,23 +1492,9 @@ export function findEvidenceForRequirement(
   documents?: DocumentItem[],
   fallbackText?: string
 ): EvidenceLocation {
-  // 1. Search in structured documents and their individual pages
+  // 1. Search across all structured documents and their individual pages
   if (documents && documents.length > 0) {
     for (const doc of documents) {
-      // Check if document was detected as scanned / unreadable
-      if (doc.isScanned || doc.hasUnreadableText) {
-        if (!doc.extractedText || doc.extractedText.trim().length < 20) {
-          return {
-            sourceDocument: doc.fileName,
-            pageReference: `Scanned Document (Pg 1)`,
-            sourcePage: 1,
-            matchedLine: '',
-            matchedExcerpt: `Scanned image PDF without searchable OCR text. Requires physical officer inspection.`,
-            isScannedOrUnreadable: true,
-          };
-        }
-      }
-
       // Check per-page text if available
       if (doc.pages && doc.pages.length > 0) {
         for (const p of doc.pages) {
@@ -1557,7 +1543,7 @@ export function findEvidenceForRequirement(
     }
   }
 
-  // 2. Check direct submission text
+  // 2. Search direct submission text / fallback text
   if (fallbackText && fallbackText.trim()) {
     const lines = fallbackText.split('\n').map((l) => l.trim()).filter(Boolean);
     for (const line of lines) {
@@ -1578,7 +1564,22 @@ export function findEvidenceForRequirement(
     }
   }
 
-  // 3. Not found in dossier
+  // 3. If no matching line was found, check if an attached document was scanned / unreadable
+  if (documents && documents.length > 0) {
+    const scannedDoc = documents.find((d) => d.isScanned || d.hasUnreadableText);
+    if (scannedDoc) {
+      return {
+        sourceDocument: scannedDoc.fileName,
+        pageReference: `Scanned Document (Pg 1)`,
+        sourcePage: 1,
+        matchedLine: '',
+        matchedExcerpt: `Scanned image PDF without searchable OCR text. Requires physical officer inspection.`,
+        isScannedOrUnreadable: true,
+      };
+    }
+  }
+
+  // 4. Not found in dossier
   return {
     sourceDocument: 'Not Submitted in Dossier',
     pageReference: 'N/A',
@@ -1676,7 +1677,33 @@ export function compareBidderAgainstTender(
       remarks: string;
     };
 
-    if (evidenceLoc.isScannedOrUnreadable) {
+    if (patternDef) {
+      evaluation = patternDef.evaluateEvidence(
+        text,
+        tender.extractedText || '',
+        { ...requiredTarget, requiredValue: effectiveRequiredValue },
+        matchingLine
+      );
+
+      // If pattern evaluation didn't find specific text and an attached file is scanned,
+      // flag for manual physical officer review of original stamp/signature
+      if (evaluation.isUnverified && evidenceLoc.isScannedOrUnreadable) {
+        evaluation = {
+          verifiedValue: undefined,
+          evidenceExcerpt: `Unreadable scanned document "${evidenceLoc.sourceDocument}". Physical inspection required.`,
+          evidenceMatchPercentage: null,
+          isUnverified: true,
+          verificationStatus: 'Unverified',
+          calculationFormula: 'Evidence Match = Unverified (Scanned/Unreadable document)',
+          reasoning: `Document "${evidenceLoc.sourceDocument}" is a scanned image without machine-readable text. Physical officer inspection required.`,
+          isMismatch: false,
+          isExpired: false,
+          isAmbiguousOrConflicting: false,
+          aiConfidence: 40,
+          remarks: 'Scanned photocopy detected. Physical verification required.',
+        };
+      }
+    } else if (evidenceLoc.isScannedOrUnreadable) {
       evaluation = {
         verifiedValue: undefined,
         evidenceExcerpt: `Unreadable scanned document "${evidenceLoc.sourceDocument}". Physical inspection required.`,
@@ -1691,13 +1718,6 @@ export function compareBidderAgainstTender(
         aiConfidence: 40,
         remarks: 'Scanned photocopy detected. Physical verification required.',
       };
-    } else if (patternDef) {
-      evaluation = patternDef.evaluateEvidence(
-        text,
-        tender.extractedText || '',
-        { ...requiredTarget, requiredValue: effectiveRequiredValue },
-        matchingLine
-      );
     } else {
       // Fallback for custom tender requirements
       const isPresent = matchingLine && !/not\s+(attached|submitted)/i.test(matchingLine);

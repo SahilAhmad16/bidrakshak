@@ -1487,11 +1487,55 @@ export interface EvidenceLocation {
   isScannedOrUnreadable: boolean;
 }
 
+export function findPatternForRequirement(req: TenderRequirement): RequirementPatternDef | undefined {
+  if (!req) return undefined;
+  // 1. Exact ID match
+  let found = TENDER_REQUIREMENT_PATTERNS.find((p) => p.id === req.id);
+  if (found) return found;
+
+  // 2. Fuzzy ID match (e.g. req_gst vs statutory_gst vs gst)
+  const reqIdLower = (req.id || '').toLowerCase();
+  found = TENDER_REQUIREMENT_PATTERNS.find(
+    (p) => reqIdLower.includes(p.id.replace('req_', '')) || p.id.includes(reqIdLower)
+  );
+  if (found) return found;
+
+  // 3. Name and description pattern match against all registered patterns
+  const searchStr = `${req.name || ''} ${req.description || ''} ${req.tenderClauseExcerpt || ''}`.toLowerCase();
+  found = TENDER_REQUIREMENT_PATTERNS.find((p) =>
+    p.patterns.some((pattern) => pattern.test(searchStr))
+  );
+  if (found) return found;
+
+  return undefined;
+}
+
 export function findEvidenceForRequirement(
   patternDef: RequirementPatternDef | undefined,
   documents?: DocumentItem[],
-  fallbackText?: string
+  fallbackText?: string,
+  req?: TenderRequirement
 ): EvidenceLocation {
+  const kwList = req?.name
+    ? req.name
+        .toLowerCase()
+        .split(/[\s,/-]+/)
+        .filter((w) => w.length >= 3 && !/^(the|and|for|with|that|this|must|have|from|into|been|than|are|not|any|all)$/i.test(w))
+    : [];
+
+  const lineMatches = (line: string): boolean => {
+    if (!line) return false;
+    if (patternDef) {
+      if (patternDef.evidencePatterns.some((p) => p.test(line))) return true;
+      if (patternDef.patterns.some((p) => p.test(line))) return true;
+    }
+    if (kwList.length > 0) {
+      const lineLower = line.toLowerCase();
+      if (kwList.some((kw) => lineLower.includes(kw))) return true;
+    }
+    return false;
+  };
+
   // 1. Search across all structured documents and their individual pages
   if (documents && documents.length > 0) {
     for (const doc of documents) {
@@ -1500,12 +1544,7 @@ export function findEvidenceForRequirement(
         for (const p of doc.pages) {
           const lines = p.text.split('\n').map((l) => l.trim()).filter(Boolean);
           for (const line of lines) {
-            const isMatch = patternDef
-              ? patternDef.evidencePatterns.some((pattern) => pattern.test(line)) ||
-                patternDef.patterns.some((pattern) => pattern.test(line))
-              : false;
-
-            if (isMatch) {
+            if (lineMatches(line)) {
               return {
                 sourceDocument: doc.fileName,
                 pageReference: `Page ${p.pageNumber}`,
@@ -1523,12 +1562,7 @@ export function findEvidenceForRequirement(
       if (doc.extractedText) {
         const lines = doc.extractedText.split('\n').map((l) => l.trim()).filter(Boolean);
         for (const line of lines) {
-          const isMatch = patternDef
-            ? patternDef.evidencePatterns.some((pattern) => pattern.test(line)) ||
-              patternDef.patterns.some((pattern) => pattern.test(line))
-            : false;
-
-          if (isMatch) {
+          if (lineMatches(line)) {
             return {
               sourceDocument: doc.fileName,
               pageReference: `Page 1`,
@@ -1547,12 +1581,7 @@ export function findEvidenceForRequirement(
   if (fallbackText && fallbackText.trim()) {
     const lines = fallbackText.split('\n').map((l) => l.trim()).filter(Boolean);
     for (const line of lines) {
-      const isMatch = patternDef
-        ? patternDef.evidencePatterns.some((pattern) => pattern.test(line)) ||
-          patternDef.patterns.some((pattern) => pattern.test(line))
-        : false;
-
-      if (isMatch) {
+      if (lineMatches(line)) {
         return {
           sourceDocument: 'Direct Submission Entry',
           pageReference: 'Direct Entry',

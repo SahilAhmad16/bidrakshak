@@ -64,8 +64,10 @@ export async function connectToDatabase(): Promise<boolean> {
   }
 }
 
-// Resilient persistent local storage for zero-config development
-const DATA_DIR = path.join(process.cwd(), '.data');
+// Resilient persistent local storage for zero-config development (supports Vercel serverless /tmp)
+const DATA_DIR = process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+  ? path.join('/tmp', '.data')
+  : path.join(process.cwd(), '.data');
 const DATA_FILE = path.join(DATA_DIR, 'bidrakshak-store.json');
 
 interface StoredUser {

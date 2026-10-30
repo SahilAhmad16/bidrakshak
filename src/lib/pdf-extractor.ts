@@ -1,6 +1,32 @@
 import zlib from 'zlib';
 import { createRequire } from 'module';
 
+// Polyfill DOMMatrix, ImageData and Path2D in global scope for Node.js / Vercel Serverless runtimes
+if (typeof globalThis !== 'undefined') {
+  if (!globalThis.DOMMatrix) {
+    globalThis.DOMMatrix = class DOMMatrix {
+      a = 1; b = 0; c = 0; d = 1; e = 0; f = 0;
+      m11 = 1; m12 = 0; m21 = 0; m22 = 1; m41 = 0; m42 = 0;
+      constructor(init?: any) {
+        if (Array.isArray(init)) {
+          this.a = init[0] ?? 1; this.b = init[1] ?? 0;
+          this.c = init[2] ?? 0; this.d = init[3] ?? 1;
+          this.e = init[4] ?? 0; this.f = init[5] ?? 0;
+        }
+      }
+      multiply() { return this; }
+      inverse() { return this; }
+      translate() { return this; }
+      scale() { return this; }
+      rotate() { return this; }
+      transformPoint(p?: any) { return p || { x: 0, y: 0 }; }
+    } as any;
+  }
+  if (!globalThis.Path2D) {
+    globalThis.Path2D = class Path2D {} as any;
+  }
+}
+
 const customRequire = typeof require === 'function' ? require : createRequire(import.meta.url);
 
 export interface PageContent {

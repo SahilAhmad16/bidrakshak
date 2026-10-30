@@ -46,6 +46,15 @@ const TenderApplicationSchema = new Schema<ITenderApplication>(
         fileSize: { type: Number, default: 0 },
         pageCount: { type: Number, default: 1 },
         uploadedAt: { type: String, default: '' },
+        pages: [
+          {
+            pageNumber: { type: Number, default: 1 },
+            text: { type: String, default: '' },
+            hasTables: { type: Boolean, default: false },
+          },
+        ],
+        isScanned: { type: Boolean, default: false },
+        hasUnreadableText: { type: Boolean, default: false },
       },
     ],
     extractedText: { type: String, default: '' },

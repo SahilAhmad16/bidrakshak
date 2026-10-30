@@ -60,6 +60,15 @@ const VerificationSchema = new Schema<IVerification>(
         status: { type: String, enum: ['Waiting', 'Processing', 'Processed', 'Failed'], default: 'Processed' },
         fileSize: { type: Number, default: 0 },
         pageCount: { type: Number, default: 1 },
+        pages: [
+          {
+            pageNumber: { type: Number, default: 1 },
+            text: { type: String, default: '' },
+            hasTables: { type: Boolean, default: false },
+          },
+        ],
+        isScanned: { type: Boolean, default: false },
+        hasUnreadableText: { type: Boolean, default: false },
       },
     ],
     complianceScore: { type: Number, required: true, min: 0, max: 100 },

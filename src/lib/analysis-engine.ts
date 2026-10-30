@@ -1633,6 +1633,9 @@ export function compareBidderAgainstTender(
       .filter(Boolean)
       .join('\n\n');
   }
+  if (bidderName && !text.toLowerCase().includes(bidderName.toLowerCase())) {
+    text = `Bidder / Company Name: ${bidderName}\n${text}`;
+  }
 
   const requirements =
     tender.requirements && tender.requirements.length > 0
@@ -1677,10 +1680,10 @@ export function compareBidderAgainstTender(
   // Evaluate each requirement
   for (let i = 0; i < requirements.length; i++) {
     const req = requirements[i];
-    const patternDef = TENDER_REQUIREMENT_PATTERNS.find((p) => p.id === req.id);
+    const patternDef = findPatternForRequirement(req);
 
     // 1. Accurately find source document and exact page reference
-    const evidenceLoc = findEvidenceForRequirement(patternDef, documents, text);
+    const evidenceLoc = findEvidenceForRequirement(patternDef, documents, text, req);
     const matchingLine = evidenceLoc.matchedLine;
 
     // 2. Extract required value from tender or requirement
